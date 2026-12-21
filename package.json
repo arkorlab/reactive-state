@@ -9,6 +9,7 @@
   "type": "module",
   "scripts": {
     "check:vocabulary": "node tools/vocabulary/src/main.ts",
+    "docs:build": "node tools/docs/src/main.ts",
     "format": "oxfmt --check",
     "format:write": "oxfmt",
     "knip": "knip",

@@ -106,6 +106,8 @@ describe('the roots a layout renders, for the check of the pages below it', () =
           return undefined;
         }
       },
+      childrenOf: () => new Map(),
+      registered: [],
       components: [],
       database: undefined,
       modules,

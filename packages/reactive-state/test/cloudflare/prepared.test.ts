@@ -2,12 +2,15 @@ import { evictDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import type { Json } from '../../src/program.ts';
-import { BUILD } from '../support/program.ts';
-import { authority, inObject, signIn, valueOf } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import { inObject, opened, signIn, valueOf } from './helpers.ts';
 
 /**
  * The preparation an operation is sent (`prepared`), across the object's RPC: read by the
  * operation, kept nowhere in the object's storage, and no part of what a resend is answered from.
+ * Of the test application of Drizzle in D1, made anew for each test: the application's tables in D1
+ * hold no transaction an operation's code runs in, and a read inside `db.transaction` went with the
+ * tables the authority kept.
  */
 
 const MARKER = 'marker-of-the-preparation-7f3a';
@@ -26,24 +29,20 @@ function call(name: string, operationId: string, prepared?: unknown) {
 
 describe('the preparation of an operation, on the object', () => {
   it('crosses the RPC into the operation', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const receipt = valueOf(
       await stub.operate(alice, call('echo', 'op-echo', { account: 'octocat', ids: [1, 2] })),
     );
-    const inTransaction = valueOf(
-      await stub.operate(alice, call('readInTransaction', 'op-tx', { inside: true })),
-    );
     const none = valueOf(await stub.operate(alice, call('echo', 'op-none')));
 
     expect(receipt.result).toStrictEqual({ account: 'octocat', ids: [1, 2] });
-    expect(inTransaction.result).toStrictEqual({ inside: true });
     expect(none.result).toBeNull();
   });
 
   it('is absent from object storage and a resend after eviction uses the record', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const sent = call('wasPrepared', 'op-kept', { secret: MARKER });
 
@@ -72,7 +71,7 @@ describe('the preparation of an operation, on the object', () => {
   });
 
   it('is refused (413) past 4096 bytes', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const fits = await stub.operate(alice, call('wasPrepared', 'op-fits', 'x'.repeat(4094)));
@@ -83,7 +82,7 @@ describe('the preparation of an operation, on the object', () => {
   });
 
   it('is refused (400) where a Date crosses the RPC', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const answer = await stub.operate(alice, call('wasPrepared', 'op-date', new Date(0)));

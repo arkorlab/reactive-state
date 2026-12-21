@@ -9,6 +9,7 @@ import {
 } from '../../../src/authority/start.ts';
 import { IDLE_POLL_MS } from './build.ts';
 import { fresh } from './database.ts';
+import { connected } from './db.ts';
 import { application } from './programs.ts';
 
 /**
@@ -16,9 +17,10 @@ import { application } from './programs.ts';
  * what `new Engine(application)` and `startAuthority(application)` were of the tables the
  * authority kept. The authority reads the log of the application's tables when the test says so
  * (`engine.poke()`) or when it reads it itself, after an operation; never on a timer while a test
- * runs. Each has read the log once before it is answered — the first read of a log begins its
- * epoch, which is a commit of every table — so that what a test sees of commits and revisions is
- * of what it did.
+ * runs. Each has read the log once before it is answered — the first read of an authority that
+ * kept no place in the log is a commit of every table, and one opened again over its file
+ * (`filename`) reads on from the place it kept, a commit of what the log gained since alone — so
+ * that what a test sees of commits and revisions is of what it did.
  */
 
 /** What a test gives an engine beside the test application, which it may override. */
@@ -38,6 +40,15 @@ export async function reopened(options: EngineOverrides = {}): Promise<Engine> {
 export async function opened(options: EngineOverrides = {}): Promise<Engine> {
   await fresh();
   return reopened(options);
+}
+
+/**
+ * An engine of the test application over the test's database: made anew for the test's first
+ * (`opened`), the one connected for each after it (`reopened`) — as a suite of tables the
+ * authority kept made a second engine of its one declaration.
+ */
+export async function engineOf(options: EngineOverrides = {}): Promise<Engine> {
+  return connected() === undefined ? opened(options) : reopened(options);
 }
 
 /** An authority of the test application served over HTTP, of a database made anew. */

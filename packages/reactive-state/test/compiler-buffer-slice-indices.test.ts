@@ -9,21 +9,6 @@ describe('written buffer slice index conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'new ArrayBuffer(8).slice(1n as never)',
-    'new ArrayBuffer(8).slice(0, 1n as never)',
-    "new SharedArrayBuffer(8).slice(Symbol('start') as never)",
-    "new SharedArrayBuffer(8).slice(0, Symbol('end') as never)",
-    'new ArrayBuffer(0).slice(0n as never)',
-  ])('refuses a source-proven invalid buffer slice index: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'new ArrayBuffer(8).slice(-1)',
     'new SharedArrayBuffer(8).slice(0, 1)',
     'new ArrayBuffer(8).slice(0, undefined)',

@@ -12,8 +12,8 @@ import { followDrizzle } from '../src/sql/index.ts';
 import { engineOf, openedWith } from './support/drizzle.ts';
 
 /**
- * The writes of a transaction a server operation opened on a connection it checked out, whose end
- * the pool's client did not see: of a form Drizzle does not write (`COMMIT;`, `END`). A `ROLLBACK`
+ * The writes of a transaction a server operation opened on a connection it checked out, including
+ * boundaries outside the usual Drizzle forms and unobserved transaction ends. A `ROLLBACK`
  * that follows it undoes nothing, so what the transaction wrote is of an outcome unknown, not
  * unwritten: the operation that throws after it is a failure kept for a resend, not the refusal
  * that says nothing was done.
@@ -81,7 +81,85 @@ function callOf(name: string): OperationCall {
   return { args: [], build: BUILD, module: MODULE, name, operationId: crypto.randomUUID() };
 }
 
-describe('an operation whose transaction ended in a form the pool’s client does not read', () => {
+describe('the writes on either side of a completed pool transaction', () => {
+  it.each([
+    ['no queued write', false, 'OPERATION_REJECTED', ['t1']],
+    ['a queued autocommit insert', true, 'OPERATION_FAILED', ['t1', 't3']],
+  ] as const)(
+    'settles a refused chained commit with %s',
+    async (_what, queued, code, ids) => {
+      const setup = await pooled();
+      await setup.pg.query('ALTER TABLE tasks ADD UNIQUE (title) DEFERRABLE INITIALLY DEFERRED');
+      const { engine, session } = await engineOf(setup, (_props, $) => $.h('p', null, 'shown'), {
+        [MODULE]: {
+          refused: async () => {
+            const connection = await setup.tracked.connect();
+            try {
+              await connection.query('BEGIN');
+              await connection.query("INSERT INTO tasks VALUES ('t2', 'Write docs')");
+              const boundary = connection.query('COMMIT AND CHAIN');
+              const inserted = queued
+                ? connection.query("INSERT INTO tasks VALUES ('t3', 'Kept')")
+                : undefined;
+
+              await expect(boundary).rejects.toMatchObject({ code: '23505' });
+
+              await inserted;
+              await connection.query("INSERT INTO tasks VALUES ('t1', 'Duplicate')");
+            } finally {
+              connection.release();
+            }
+          },
+        },
+      });
+
+      await expect(engine.operate(session, callOf('refused'))).rejects.toMatchObject({ code });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(ids);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ['COMMIT;', false],
+    ['END WORK AND NO CHAIN;', false],
+    ['ROLLBACK AND CHAIN', true],
+    ['ABORT WORK AND CHAIN;', true],
+  ] as const)(
+    'answers a refusal when nothing landed before or after %s',
+    async (boundary, chainedRollback) => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(setup, (_props, $) => $.h('p', null, 'shown'), {
+        [MODULE]: {
+          refused: async () => {
+            const connection = await setup.tracked.connect();
+            try {
+              await connection.query('BEGIN');
+              if (chainedRollback) {
+                await connection.query("INSERT INTO tasks VALUES ('first', 'Rolled back')");
+                await connection.query(boundary);
+                await connection.query("INSERT INTO tasks VALUES ('second', 'Rolled back')");
+                await connection.query('ROLLBACK');
+              } else {
+                await connection.query(boundary);
+                await connection.query("INSERT INTO tasks VALUES ('t1', 'Duplicate')");
+              }
+            } finally {
+              connection.release();
+            }
+            throw new Error('Neither transaction wrote a row.');
+          },
+        },
+      });
+      const answer = await rejection(engine.operate(session, callOf('refused')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    60_000,
+  );
+});
+
+describe('an operation whose pool transaction ended before the next statement', () => {
   it.each([['COMMIT;'], ['END'], ['COMMIT AND CHAIN'], ['  commit  ;']])(
     'answers a failure, not a refusal, when `%s` ends it before a rollback and the code throws',
     async (ending) => {

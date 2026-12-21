@@ -73,6 +73,27 @@ function arrayWritesOtherwise(value: readonly unknown[], holes: boolean): boolea
   return beside || (sparse && (!holes || minimum > MAX_CARRIED_BYTES));
 }
 
+/**
+ * What a value holds that a page would be sent otherwise than the code made it, of what the
+ * authority's own evaluation sends (`unsentIn`): a Proxy, of which a page gets a plain copy of the
+ * entries its traps answer of the keys it owns, not what its traps answer of others; and a node of
+ * the render's, which a page gets as the data it is shaped as.
+ */
+export type Apart = 'node' | 'proxy';
+
+/**
+ * Why a value is not sent as it is (`unsentIn`): what it holds apart (`Apart`), an array of another
+ * prototype than `Array.prototype`, of which a page gets a plain array without what the prototype
+ * gives it, or what is no JSON at all (`json`).
+ */
+export type Unsent = Apart | 'array' | 'json';
+
+/** What `unsentIn` asks of each object a walk meets before it reads it, and what it found first. */
+interface Apartness {
+  readonly of: (value: WeakKey) => Apart | undefined;
+  found?: Apart | 'array';
+}
+
 /** How `jsonWithin` reads a value: what holds it, and whether it takes a hole of an array. */
 interface Walk {
   readonly seen: Set<WeakKey>;
@@ -80,6 +101,8 @@ interface Walk {
   readonly holes: boolean;
   /** What stands for a value of its own wherever it is met (`isCarriedJson`'s `leaf`). */
   readonly leaf?: (value: WeakKey) => boolean;
+  /** What refuses an object as not sent as it is, of what the authority sends (`unsentIn`). */
+  readonly apart?: Apartness;
   /**
    * Each object already read as JSON in this walk, by the deepest it was read at. An object the value
    * holds more than once — no cycle: shared — is read again only where it stands deeper, and fits a
@@ -110,6 +133,28 @@ function arrayJsonWithin(value: readonly unknown[], depth: number, walk: Walk): 
   return true;
 }
 
+/**
+ * Whether `value`, an object the walk meets, is one `apart` refuses as not sent as it is, where the
+ * walk is `unsentIn`'s: what its own question answers, asked first — before anything of the object
+ * is read, so that no trap of a Proxy runs — and else an array of another prototype than
+ * `Array.prototype`. What it finds is kept.
+ */
+function isApart(value: WeakKey, apart: Apartness | undefined): boolean {
+  if (apart === undefined) {
+    return false;
+  }
+  const found =
+    apart.of(value) ??
+    (Array.isArray(value) && Object.getPrototypeOf(value) !== Array.prototype
+      ? 'array'
+      : undefined);
+  if (found === undefined) {
+    return false;
+  }
+  apart.found = found;
+  return true;
+}
+
 function jsonWithin(value: unknown, depth: number, walk: Walk): boolean {
   if (typeof value === 'boolean' || typeof value === 'string' || value === null) {
     return true;
@@ -117,10 +162,10 @@ function jsonWithin(value: unknown, depth: number, walk: Walk): boolean {
   if (typeof value === 'number') {
     return Number.isFinite(value);
   }
-  if (typeof value !== 'object') {
+  if (typeof value !== 'object' || depth >= MAX_DEPTH) {
     return false;
   }
-  if (depth >= MAX_DEPTH) {
+  if (isApart(value, walk.apart)) {
     return false;
   }
   if (walk.leaf?.(value) === true) {
@@ -157,6 +202,25 @@ function jsonWithin(value: unknown, depth: number, walk: Walk): boolean {
  */
 export function isJson(value: unknown): value is Json {
   return jsonWithin(value, 0, { holes: false, read: new Map(), seen: new Set() });
+}
+
+/**
+ * Why `value`, which the authority's own evaluation made and sends — a state's start, what a
+ * reactive component is rendered with — would reach the page otherwise than the code made it, in
+ * the one walk `isJson` makes: of each object it meets, before it reads it, what `apart` answers (a
+ * Proxy, a node) and whether it is an array of another prototype than `Array.prototype`; and else
+ * whether it is JSON at all. Nothing where it is sent as it is. What crosses to the authority is no
+ * such value: a list a request carries is read by its own slots alone (`isCarriedJson`).
+ */
+export function unsentIn(
+  value: unknown,
+  apart: (value: WeakKey) => Apart | undefined,
+): Unsent | undefined {
+  const apartness: Apartness = { of: apart };
+  if (jsonWithin(value, 0, { apart: apartness, holes: false, read: new Map(), seen: new Set() })) {
+    return undefined;
+  }
+  return apartness.found ?? 'json';
 }
 
 /**

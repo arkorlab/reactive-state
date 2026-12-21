@@ -16,6 +16,7 @@ import {
   isPropertyDeclaration,
   isSourceFile,
   isTypeAliasDeclaration,
+  isTypeAssertion,
   isVariableStatement,
   type ModuleDeclaration,
   type Node,
@@ -71,9 +72,17 @@ export function prefixDeclarations(prefix: readonly Statement[]): readonly Ident
  * is every name the component's file declares.
  */
 export function checkServerNode(node: Node, declared: ReadonlySet<string>, fail: Fail): void {
-  checkStrippable(node, fail);
-  checkModuleSyntax(node, fail);
+  checkStripped(node, fail);
   checkRunTimeImport(node, declared, fail);
+}
+
+/**
+ * Refuses what Node cannot run with its types stripped, wherever it is in `code`, which the
+ * authority's program holds as it is written: the server part, unless it is said to be another.
+ */
+export function checkStripped(node: Node, fail: Fail, code = 'The server part'): void {
+  checkStrippable(node, fail, code);
+  checkModuleSyntax(node, fail, code);
 }
 
 /** The modifiers that make a constructor's parameter a property: TypeScript's, not JavaScript's. */
@@ -88,18 +97,19 @@ const PARAMETER_PROPERTY: ReadonlySet<SyntaxKind> = new Set([
 /**
  * Node runs the authority's program with its types stripped, and nothing more: what only a
  * transform turns into JavaScript — an `enum`, a parameter property — fails to load there
- * (`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`), and a decorator, and an `accessor` field, are no JavaScript
- * yet: stripping leaves the field as written and the engine fails to parse it. The Durable Object's
- * bundler would transform them, and the browser's code is compiled by Next.js: the server part
- * alone is refused them. Within a `declare` all of it is erased: an `enum`, an `accessor` field, and
- * a decorator of what the declaration holds, though not one written before a `declare`d class, nor
- * a parameter property. An `abstract` `accessor` field is erased wherever it is written, with the
- * class's other abstract members.
+ * (`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`), as an assertion in angle brackets does, `<T>value`, which
+ * Node strips of no file; and a decorator, and an `accessor` field, are no JavaScript yet: stripping
+ * leaves the field as written and the engine fails to parse it. The Durable Object's bundler would
+ * transform them, and the browser's code is compiled by Next.js: what the authority's program holds,
+ * the server part and an update, is refused them. Within a `declare` all of it is erased: an `enum`,
+ * an `accessor` field, and a decorator of what the declaration holds, though not one written before
+ * a `declare`d class, nor a parameter property. An `abstract` `accessor` field is erased wherever it
+ * is written, with the class's other abstract members.
  */
-function checkStrippable(node: Node, fail: Fail): void {
+function checkStrippable(node: Node, fail: Fail, code: string): void {
   if (isEnumDeclaration(node) && !ambient(node)) {
     fail(
-      'The server part is run with its types stripped, which leaves an `enum` nothing to run: declare an object of constants instead.',
+      `${code} is run with its types stripped, which leaves an \`enum\` nothing to run: declare an object of constants instead.`,
       node,
     );
   }
@@ -108,19 +118,25 @@ function checkStrippable(node: Node, fail: Fail): void {
     node.modifiers?.some((modifier) => PARAMETER_PROPERTY.has(modifier.kind)) === true
   ) {
     fail(
-      "The server part is run with its types stripped, which leaves a parameter property nothing to run: assign the field in the constructor's body instead.",
+      `${code} is run with its types stripped, which leaves a parameter property nothing to run: assign the field in the constructor's body instead.`,
+      node,
+    );
+  }
+  if (isTypeAssertion(node)) {
+    fail(
+      `${code} is run with its types stripped, which Node does of no assertion in angle brackets: write \`value as T\` instead.`,
       node,
     );
   }
   if (isDecorator(node) && !ambient(node.parent, false)) {
     fail(
-      'The server part is run with its types stripped, and a decorator is not yet JavaScript: call the function on the class instead.',
+      `${code} is run with its types stripped, and a decorator is not yet JavaScript: call the function on the class instead.`,
       node,
     );
   }
   if (isRunTimeAccessor(node)) {
     fail(
-      'The server part is run with its types stripped, and an `accessor` field is not yet JavaScript: write a getter and a setter over a private field instead.',
+      `${code} is run with its types stripped, and an \`accessor\` field is not yet JavaScript: write a getter and a setter over a private field instead.`,
       node,
     );
   }
@@ -147,22 +163,22 @@ function isRunTimeAccessor(node: Node): boolean {
  * module's own forms. A `namespace` of types alone leaves nothing to run, and a `declare`d one is
  * erased whole, an `import … =` or an `export =` within it too: Node runs them all.
  */
-function checkModuleSyntax(node: Node, fail: Fail): void {
+function checkModuleSyntax(node: Node, fail: Fail, code: string): void {
   if (isModuleDeclaration(node) && !ambient(node) && holdsCode(node)) {
     fail(
-      'The server part is run with its types stripped, which leaves a `namespace` that holds more than types nothing to run: declare an object of constants instead.',
+      `${code} is run with its types stripped, which leaves a \`namespace\` that holds more than types nothing to run: declare an object of constants instead.`,
       node,
     );
   }
   if (isImportEqualsDeclaration(node) && !ambient(node)) {
     fail(
-      "The server part is run with its types stripped, which leaves an `import … =` nothing to run: import the module by name, beside the component's other imports.",
+      `${code} is run with its types stripped, which leaves an \`import … =\` nothing to run: import the module by name, beside the component's other imports.`,
       node,
     );
   }
   if (isExportAssignment(node) && node.isExportEquals && !ambient(node)) {
     fail(
-      'The server part is run with its types stripped, which leaves an `export =` nothing to run: export what the module offers by name instead.',
+      `${code} is run with its types stripped, which leaves an \`export =\` nothing to run: export what the module offers by name instead.`,
       node,
     );
   }

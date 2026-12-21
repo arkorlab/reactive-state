@@ -2,17 +2,19 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it, type MockInstance, onTestFinished, vi } from 'vitest';
 
-import { type CommitEvent, Engine } from '../src/authority/index.ts';
-import { PublicViews } from '../src/authority/public.ts';
-import { SharedViews } from '../src/authority/shared-views.ts';
+import type { CommitEvent, Engine } from '../src/authority/index.ts';
+import { Memo } from '../src/authority/memo.ts';
 import { type ComponentProgram, PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
 import type { RouteRegistration, SharedRenderAnswer } from '../src/routing.ts';
 import { currentUser, forbidden } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
 import { clientOf, textOf } from './support/frames.ts';
-import { BUILD, counterProgram, INCREMENT } from './support/program.ts';
+import { orm } from './support/todo-app/db.ts';
+import { engineOf } from './support/todo-app/engine.ts';
+import { BUILD, counterProgram, INCREMENT } from './support/todo-app/programs.ts';
+import { counters, LIMITS, projects } from './support/todo-app/schema.ts';
 
 const ROUTE = '/admitted/[id]';
 const OTHER_ROUTE = '/other-admitted/[id]';
@@ -43,8 +45,12 @@ function route(name: string, root: string, shared = false): RouteRegistration {
   };
 }
 
-/** A captured once-success permission, with a database dependency outside the root's reads. */
-function opened(
+/**
+ * A captured once-success permission, with a database dependency outside the root's reads: an
+ * engine of the test application's database, made anew for the test's first and the one connected
+ * for each after it, closed as the test ends.
+ */
+async function opened(
   options: {
     readonly state?: GuardState;
     readonly build?: string;
@@ -62,13 +68,15 @@ function opened(
     updaters: {},
     writable: [],
     evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-      const counter = await db.counters.get(String(props['id']));
+      const [counter] = await orm
+        .select()
+        .from(counters)
+        .where(eq(counters.id, String(props['id'])));
       return $.h('p', null, String(counter?.count ?? 'missing'));
     },
   };
-  const engine = new Engine({
+  const engine = await engineOf({
     buildId: build,
-    database: db,
     middleware: {
       [GUARD]: {
         buildId: build,
@@ -78,7 +86,7 @@ function opened(
           await currentUser();
           state.calls += 1;
           if (!state.allowed) forbidden();
-          const project = await db.projects.get('p1');
+          const [project] = await orm.select().from(projects).where(eq(projects.id, 'p1'));
           if (project?.ownerId !== 'alice') forbidden();
           if (state.once) state.allowed = false;
         },
@@ -87,14 +95,16 @@ function opened(
     operations: {
       'actions/admission': {
         async setCount(id: unknown, count: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.counters.update(String(id), { count: Number(count) });
-          });
+          await orm
+            .update(counters)
+            .set({ count: Number(count) })
+            .where(eq(counters.id, String(id)));
         },
         async setProjectTitle(title: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.projects.update('p1', { title: String(title) });
-          });
+          await orm
+            .update(projects)
+            .set({ title: String(title) })
+            .where(eq(projects.id, 'p1'));
         },
       },
     },
@@ -111,13 +121,7 @@ function opened(
     ...(options.filename !== undefined && { filename: options.filename }),
     ...(options.clock !== undefined && { clock: options.clock }),
   });
-  let closed: Promise<void> | undefined;
-  const close = (): Promise<void> => {
-    closed ??= engine.close();
-    return closed;
-  };
-  onTestFinished(close);
-  return { close, engine, state };
+  return { close: async (): Promise<void> => engine.close(), engine, state };
 }
 
 /** An optional receipt lets unchanged sources reach the duplicated guard, rather than fail setup. */
@@ -167,6 +171,17 @@ async function operate(
     name,
     operationId: `admission-${name}`,
   });
+}
+
+/** What the authority logs, kept out of the output for the rest of the test: the test reads it. */
+function silenced(): MockInstance<(...data: unknown[]) => void> {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {
+    // The test asserts what is logged.
+  });
+  onTestFinished(() => {
+    logged.mockRestore();
+  });
+  return logged;
 }
 
 /** A database whose sessions and secret survive the admission's originating authority boot. */
@@ -220,7 +235,7 @@ describe('a route precheck admitted on its initial render', () => {
   it.each([false, true])(
     'reuses one successful evaluation for a session root (shared candidate: %s)',
     async (shared) => {
-      const { engine, state } = opened({ shared });
+      const { engine, state } = await opened({ shared });
       const { sessionId } = await engine.login('alice');
       const admission = await admit(engine, sessionId);
       const shown = await render(engine, sessionId, admission);
@@ -234,7 +249,7 @@ describe('a route precheck admitted on its initial render', () => {
   );
 
   it('keeps optional currentUser guards working for an anonymous admitted root', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const admission = await admit(engine, null);
 
     await expect(render(engine, null, admission)).resolves.toMatchObject({
@@ -245,7 +260,7 @@ describe('a route precheck admitted on its initial render', () => {
   });
 
   it('asks a later delivery for fresh permission', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
     const admission = await admit(engine, sessionId);
 
@@ -259,7 +274,7 @@ describe('a route precheck admitted on its initial render', () => {
   });
 
   it('preserves ordinary passes and guards direct renders without admission', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
 
     await expect(
@@ -274,7 +289,7 @@ describe('a route precheck admitted on its initial render', () => {
   it.each(['route', 'params', 'session', 'anonymous', 'malformed', 'tampered', 'empty'] as const)(
     'rechecks an admission with changed %s',
     async (changed) => {
-      const { engine, state } = opened();
+      const { engine, state } = await opened();
       const alice = (await engine.login('alice')).sessionId;
       const bob = (await engine.login('bob')).sessionId;
       const admission = await admit(engine, alice);
@@ -288,7 +303,7 @@ describe('a route precheck admitted on its initial render', () => {
   );
 
   it('rechecks after a successful commit', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
     const admission = await admit(engine, sessionId);
     await operate(engine, sessionId, 'setCount', ['main', 1]);
@@ -299,116 +314,69 @@ describe('a route precheck admitted on its initial render', () => {
     expect(state.calls).toBe(2);
   });
 
-  it('invalidates admission after SQL commits even if its public follow-up fails', async () => {
-    const filename = await databaseFile();
-    const { close, engine, state } = opened({ clock: () => 0, filename });
+  it('rechecks after a commit of the log whose follow-up fails', async () => {
+    const { engine, state } = await opened({ clock: () => 0 });
     const { sessionId } = await engine.login('alice');
     const admission = await admit(engine, sessionId);
     const before = await engine.stats();
-    const failed = vi.spyOn(PublicViews.prototype, 'committed').mockImplementationOnce(() => {
-      throw new Error('postcommit public follow-up');
+    const logged = silenced();
+    // The memo's follow-up of the commit of what the log told of the write fails: neither the memo
+    // nor what is told of the commit after it — the shared children, the shared views, the
+    // listeners — hears.
+    const failed = vi.spyOn(Memo.prototype, 'evict').mockImplementationOnce(() => {
+      throw new Error('postcommit follow-up');
     });
     onTestFinished(() => {
       failed.mockRestore();
     });
-    try {
-      await expect(operate(engine, sessionId, 'setCount', ['main', 1])).rejects.toThrow(
-        'postcommit public follow-up',
-      );
-    } finally {
-      failed.mockRestore();
-    }
-
-    expect(admission).toBeTypeOf('string');
-    expect({ commits: (await engine.stats()).commits, revision: engine.revision() }).toStrictEqual({
-      commits: before.commits + 1,
-      revision: before.revision + 1,
-    });
-    await expect(engine.publicSnapshot('counters', 'main')).resolves.toMatchObject({
-      values: { count: 1 },
-    });
-
+    await operate(engine, sessionId, 'setCount', ['main', 1]);
+    failed.mockRestore();
     const shown = await render(engine, sessionId, admission);
 
+    expect(admission).toBeTypeOf('string');
     expect({ calls: state.calls, status: shown.result.status }).toStrictEqual({
       calls: 2,
       status: 'forbidden',
     });
-
-    await close();
-    const reopened = opened({ filename });
-
-    expect(reopened.engine.revision()).toBe(before.revision + 1);
-    await expect(reopened.engine.publicSnapshot('counters', 'main')).resolves.toMatchObject({
-      values: { count: 1 },
+    expect({ commits: (await engine.stats()).commits, revision: engine.revision() }).toStrictEqual({
+      commits: before.commits + 1,
+      revision: before.revision + 1,
     });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('postcommit follow-up'));
   });
 
-  it('retains admission after the SQL transaction rolls its records back', async () => {
-    const filename = await databaseFile();
-    const { close, engine, state } = opened({ clock: () => 0, filename });
+  it('keeps an admission across a write the database refused', async () => {
+    const { engine, state } = await opened({ clock: () => 0 });
     const { sessionId } = await engine.login('alice');
     const admission = await admit(engine, sessionId);
     const before = await engine.stats();
-    const failed = vi.spyOn(SharedViews.prototype, 'dirtyBy').mockImplementationOnce(() => {
-      throw new Error('transaction dirty marking');
-    });
-    onTestFinished(() => {
-      failed.mockRestore();
-    });
-    try {
-      await expect(operate(engine, sessionId, 'setCount', ['main', 1])).rejects.toThrow(
-        'transaction dirty marking',
-      );
-    } finally {
-      failed.mockRestore();
-    }
 
-    expect(admission).toBeTypeOf('string');
-    expect({ commits: (await engine.stats()).commits, revision: engine.revision() }).toStrictEqual({
-      commits: before.commits,
-      revision: before.revision,
-    });
-    await expect(engine.publicSnapshot('counters', 'main')).resolves.toMatchObject({
-      values: { count: 0 },
-    });
+    // Past the counter's CHECK: the statement is refused, and writes nothing.
+    await expect(
+      operate(engine, sessionId, 'setCount', ['main', LIMITS.count.max + 1]),
+    ).rejects.toMatchObject({ status: 422 });
 
     const shown = await render(engine, sessionId, admission);
 
+    expect(admission).toBeTypeOf('string');
     expect({
       calls: state.calls,
       status: shown.result.status,
       text: textOf(shown.result.tree),
-    }).toStrictEqual({
-      calls: 1,
-      status: 'rendered',
-      text: '0',
-    });
-
-    const fresh = await engine.guardRoute(sessionId, {
-      admit: true,
-      route: ROUTE,
-      url: '/admitted/main',
-    });
-
-    expect({ answer: fresh, calls: state.calls }).toStrictEqual({
-      answer: { kind: 'refused' },
-      calls: 2,
-    });
-
-    await close();
-    const reopened = opened({ filename });
-    const persisted = await reopened.engine.publicSnapshot('counters', 'main');
-
-    expect({ revision: reopened.engine.revision(), values: persisted.values }).toStrictEqual({
+    }).toStrictEqual({ calls: 1, status: 'rendered', text: '0' });
+    expect({ commits: (await engine.stats()).commits, revision: engine.revision() }).toStrictEqual({
+      commits: before.commits,
       revision: before.revision,
-      values: { count: 0 },
     });
+    await expect(
+      engine.guardRoute(sessionId, { admit: true, route: ROUTE, url: '/admitted/main' }),
+    ).resolves.toStrictEqual({ kind: 'refused' });
+    expect(state.calls).toBe(2);
   });
 
   it('rechecks an expired admission while its session remains valid', async () => {
     const clock = { now: Date.UTC(2026, 9, 19) };
-    const { engine, state } = opened({ clock: () => clock.now });
+    const { engine, state } = await opened({ clock: () => clock.now });
     const { sessionId } = await engine.login('alice');
     const admission = await admit(engine, sessionId);
     clock.now += TIMES.hour;
@@ -423,11 +391,11 @@ describe('a route precheck admitted on its initial render', () => {
     'rechecks after an authority restart under %s',
     async (build) => {
       const filename = await databaseFile();
-      const first = opened({ filename });
+      const first = await opened({ filename });
       const { sessionId } = await first.engine.login('alice');
       const admission = await admit(first.engine, sessionId);
       await first.close();
-      const { engine, state } = opened({
+      const { engine, state } = await opened({
         build,
         filename,
         state: { allowed: false, calls: 0, once: true },
@@ -441,7 +409,7 @@ describe('a route precheck admitted on its initial render', () => {
   );
 
   it('rechecks a view refresh without carrying admission in the subscription', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
     const initial = await render(engine, sessionId, await admit(engine, sessionId));
 
@@ -453,7 +421,7 @@ describe('a route precheck admitted on its initial render', () => {
   });
 
   it('rechecks an event subscription and rebuilds guard database dependencies', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
     const initial = await render(engine, sessionId, await admit(engine, sessionId));
 
@@ -480,7 +448,7 @@ describe('a route precheck admitted on its initial render', () => {
   });
 
   it('replays the guard for a field update without carrying admission in the binding', async () => {
-    const { engine, state } = opened();
+    const { engine, state } = await opened();
     const { sessionId } = await engine.login('alice');
     const initial = await render(engine, sessionId, await admit(engine, sessionId, EDIT_ROUTE), {
       route: EDIT_ROUTE,

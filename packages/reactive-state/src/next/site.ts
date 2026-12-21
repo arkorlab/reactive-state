@@ -1,4 +1,8 @@
 import type { SiteShape } from '../routing.ts';
+import { sitePathOf } from '../site-paths.ts';
+
+/** Where a root's event stream is read from: the route a compile writes (`./next/route`). */
+export const EVENTS_PATH = '/api/reactive-state/events';
 
 /**
  * Where the site serves its routes, as Next.js compiled this build: its `basePath`, `trailingSlash`
@@ -19,4 +23,13 @@ export function siteShape(): SiteShape {
     trailingSlash: trailingSlash === true || trailingSlash === 'true',
     ...((skipped === true || skipped === 'true') && { skipTrailingSlashRedirect: true }),
   };
+}
+
+/**
+ * Where the browser asks for a root's event stream: `EVENTS_PATH` where the site serves it, under
+ * the build's base path and in its trailing-slash form — an `EventSource` is given no base path, as
+ * Next.js's own links are, and a path in any other form is redirected first, or not served.
+ */
+export function eventsUrl(): string {
+  return sitePathOf(siteShape(), EVENTS_PATH);
 }

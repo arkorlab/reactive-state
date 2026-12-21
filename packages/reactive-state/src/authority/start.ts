@@ -7,7 +7,8 @@ import { type DatabaseHost, takeHost } from './database-host.ts';
 import { diagnosticsEveryOf } from './diagnostics.ts';
 import { type FaultOptions, type Report, reporterOf } from './error-hook.ts';
 import { describeThrown } from './errors.ts';
-import { type AuthorityServer, createAuthorityServer } from './http.ts';
+import { HOLD, Holds } from './holds.ts';
+import { type AuthorityServer, serveAuthority } from './http.ts';
 import type { Application, ExternalOptions } from './model.ts';
 import { Engine } from './node-engine.ts';
 import type { SiteFetch } from './shared-generate.ts';
@@ -28,6 +29,10 @@ export interface AuthorityOptions extends Application, ExternalOptions, FaultOpt
   readonly port?: number;
   /** The internal token; a fresh one when not given, which the caller hands to the application. */
   readonly token?: string;
+  /**
+   * Test mode: a write may be held back or lose its answer (`x-test-delay`, `x-test-drop`), and the
+   * renders that defer parts may be held back where a test says (`/internal/test/holds`).
+   */
   readonly testMode?: boolean;
   readonly clock?: () => number;
   /** How long a call that runs the application's code may run before it is a fault; 5 s unless given. */
@@ -92,18 +97,18 @@ async function following(
   };
 }
 
-/** The engine and the server of `options`, following the database of `host`, where it has one. */
-async function started(
+/** The engine of `options`, whose renders that defer a test holds at `holds`, where there is one. */
+function engineOf(
   options: AuthorityOptions,
-  token: string,
   filename: string | undefined,
-  host: DatabaseHost | undefined,
-): Promise<Authority> {
-  const { buildId, clock, database, middleware, operations, port, programs, routes } = options;
-  const { externalPollMs, onError, sessions, shareViews, testMode, timeoutMs } = options;
-  const engine = new Engine({
+  holds: Holds | undefined,
+): Engine {
+  const { buildId, clock, database, middleware, operations, programs, routes } = options;
+  const { externalPollMs, onError, sessions, shareViews, timeoutMs } = options;
+  return new Engine({
     database,
     programs,
+    ...(holds !== undefined && { [HOLD]: holds.at }),
     ...(operations !== undefined && { operations }),
     ...(routes !== undefined && { routes }),
     ...(middleware !== undefined && { middleware }),
@@ -117,18 +122,33 @@ async function started(
     ...(timeoutMs !== undefined && { timeoutMs }),
     ...(onError !== undefined && { onError }),
   });
+}
+
+/** The engine and the server of `options`, following the database of `host`, where it has one. */
+async function started(
+  options: AuthorityOptions,
+  token: string,
+  filename: string | undefined,
+  host: DatabaseHost | undefined,
+): Promise<Authority> {
+  const { onError, port, testMode } = options;
+  const holds = testMode === true ? new Holds() : undefined;
+  const engine = engineOf(options, filename, holds);
   let unfollow: (() => void) | undefined;
   try {
     unfollow =
       host === undefined
         ? undefined
         : await following(host, () => engine.poke(), reporterOf(onError));
-    const server = await createAuthorityServer({
-      engine,
-      internalToken: token,
-      ...(port !== undefined && { port }),
-      ...(testMode !== undefined && { testMode }),
-    });
+    const server = await serveAuthority(
+      {
+        engine,
+        internalToken: token,
+        ...(port !== undefined && { port }),
+        ...(testMode !== undefined && { testMode }),
+      },
+      holds,
+    );
     const stop = async (): Promise<void> => {
       unfollow?.();
       await server.close();

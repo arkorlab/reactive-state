@@ -1,37 +1,40 @@
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { asc, eq } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
 
-import { AuthorityEngine } from '../../src/authority/engine.ts';
-import { SCHEMA_VERSION } from '../../src/authority/schema.ts';
+import { type AuthorityNamespace, bindingClient } from '../../src/client/index.ts';
 import { authorityObject } from '../../src/cloudflare/index.ts';
-import { durableObjectSql, StorageFaultError } from '../../src/cloudflare/sql.ts';
 import { EventStreams } from '../../src/cloudflare/stream.ts';
 import {
   type ComponentProgram,
+  fieldKey,
   type Json,
+  type PartsAnswer,
   PROTOCOL_VERSION,
   type RenderResult,
   type RenderScope,
+  type Result,
   type RootRequest,
 } from '../../src/program.ts';
 import { requireUser } from '../../src/server/index.ts';
-import { db } from '../support/app/db.ts';
 import { clientOf, clientsIn, textOf } from '../support/frames.ts';
+import { SCHEMA_3_DATABASE } from '../support/schema-3.ts';
+import { orm } from '../support/todo-app/db.ts';
 import {
   ADD_ESTIMATE,
   application,
   BUILD,
   counterProgram,
-  operations,
-  programs,
   SET_CAN_EDIT,
   SET_COUNT,
   SET_TITLE,
-} from '../support/program.ts';
-import { SCHEMA_3_CREATED, SCHEMA_3_DATABASE } from '../support/schema-3.ts';
+} from '../support/todo-app/programs.ts';
+import { counterRow, membershipRow, todoRow } from '../support/todo-app/rows.ts';
+import { counters, todos } from '../support/todo-app/schema.ts';
+import { suspendedWorkspaceProgram } from '../support/todo-app/workspace.ts';
 import {
   authority,
-  type AuthorityStub,
   bindingOf,
   COUNTER,
   countWith,
@@ -39,6 +42,7 @@ import {
   form,
   inObject,
   json,
+  opened,
   operate,
   PROJECT,
   retitle,
@@ -48,22 +52,21 @@ import {
   valueOf,
   write,
 } from './helpers.ts';
+import { withEngine } from './todo-app-database.ts';
+
+/**
+ * The authority as a Durable Object of the test application of Drizzle in D1, as the Worker
+ * exports it (`worker.ts`): renders, writes and operations over its RPC, their refusals, the event
+ * stream a page follows its root by, and its storage of an earlier schema. Each test makes the
+ * suite's D1 anew, of the seed, as it opens its object (`opened()`), whose first read of the log —
+ * a commit of every table — is made before the test's own calls, as on Node.
+ */
 
 /** Waits `ms` on a timer, as code that waits on I/O before it reads does. */
 async function wait(ms: number): Promise<void> {
   await new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-/** What `promise` was rejected with; a test fails when it was not. */
-async function rejection(promise: Promise<unknown>): Promise<unknown> {
-  try {
-    await promise;
-  } catch (error) {
-    return error;
-  }
-  throw new Error('It was not rejected.');
 }
 
 /** A program of the test build with no state, for a suite that runs a component of its own. */
@@ -91,31 +94,53 @@ function listed(rendered: RenderResult): readonly (string | null)[] {
   return clientsIn(rendered.tree, 'components/todo-row').map((row) => row.key);
 }
 
-/** The ids of the records of `table` the object's SQLite holds. */
-async function recordsOf(stub: AuthorityStub, table: string): Promise<readonly string[]> {
-  return runInDurableObject(stub, (_instance, state) => {
-    const rows = state.storage.sql
-      .exec<{ id: string }>('SELECT id FROM records WHERE tbl = ? ORDER BY id', table)
-      .toArray();
-    return rows.map((row) => row.id);
-  });
+/** The key a frame holds a field of `t1`, the to-do the project's page selects, under: of its row. */
+function selectedField(field: 'completed' | 'estimate' | 'title'): string {
+  return fieldKey(todoRow('p1', 't1')[field]);
 }
 
-/** The changes the object's log holds: each one's revision, and the resources it changed. */
-async function loggedChanges(stub: AuthorityStub): Promise<readonly (readonly unknown[])[]> {
-  return runInDurableObject(stub, (_instance, state) => {
-    const rows = state.storage.sql
-      .exec<{ revision: number; changed: string }>(
-        'SELECT revision, changed FROM changes ORDER BY revision',
-      )
-      .toArray();
-    return rows.map((row) => [row.revision, JSON.parse(row.changed) as unknown]);
-  });
-}
+/** The workspace with its summary inside a `<Suspense>`, for p1, asked to defer. */
+const SUSPENDED: RootRequest = {
+  build: BUILD,
+  component: suspendedWorkspaceProgram.component,
+  defer: true,
+  props: { projectId: 'p1' },
+};
 
 describe('the authority as a Durable Object', () => {
+  it('answers a render asked to defer, and the parts it deferred after it on the same call, on a stream of their own', async () => {
+    const stub = await opened();
+    const alice = await signIn(stub, 'alice');
+
+    const rendered = valueOf(await stub.render(alice, SUSPENDED));
+
+    expect(rendered.frame.deferred).toBe(true);
+    expect(rendered.partsStream).toBeInstanceOf(ReadableStream);
+
+    const answered = JSON.parse(
+      await new Response(rendered.partsStream).text(),
+    ) as Result<PartsAnswer>;
+    const parts = valueOf(answered);
+
+    expect(JSON.stringify(parts.parts)).toContain('確定した集計');
+    expect(parts.frame.revision).toBe(rendered.frame.revision);
+
+    // The binding client reads them off the stream, as an application's server takes them.
+    const name = `authority-${crypto.randomUUID()}`;
+    const namespace = {
+      getByName: () => env.AUTHORITY.getByName(name),
+    } as unknown as AuthorityNamespace;
+    const client = bindingClient(namespace);
+    const bob = valueOf(await client.login('bob')).sessionId;
+    const taken = valueOf(await client.render(bob, SUSPENDED));
+    const later = valueOf((await taken.parts) ?? answered);
+
+    expect(taken.frame.deferred).toBe(true);
+    expect(JSON.stringify(later.parts)).toContain('確定した集計');
+  });
+
   it('signs a user in, and renders a page’s root and every component its tree renders, with the frame it is shown at', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const rendered = valueOf(await stub.render(alice, PROJECT));
@@ -125,23 +150,24 @@ describe('the authority as a Durable Object', () => {
     expect(listed(rendered)).toStrictEqual(['t1', 't2']);
     expect(clientOf(rendered.tree, EDITOR).part.states).toMatchObject({
       draft: { value: '' },
-      title: { binding: expect.any(String), field: 'todos:t1:title', set: SET_TITLE },
+      title: { binding: expect.any(String), field: selectedField('title'), set: SET_TITLE },
     });
+    // The first read of the log is a commit: the first render is of revision 1.
     expect(rendered.frame).toMatchObject({
       buildId: BUILD,
       fields: {
-        'memberships:p1-bob:canEdit': true,
-        'todos:t1:estimate': 2,
-        'todos:t1:title': '一覧を作る',
+        [fieldKey(membershipRow('p1', 'p1-bob').canEdit)]: true,
+        [selectedField('estimate')]: 2,
+        [selectedField('title')]: '一覧を作る',
       },
       operations: [],
-      revision: 0,
+      revision: 1,
     });
     expect(rendered.frame.subscription).not.toBe('');
   });
 
   it('renders the root a subscription names again for a page’s view, and answers a view no part reads with its refusal', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const first = valueOf(
       await stub.render(alice, {
@@ -176,7 +202,7 @@ describe('the authority as a Durable Object', () => {
   });
 
   it('answers a root the session may not see with its status and no tree, and one without a session with nothing to follow', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const signedOut = valueOf(await stub.render(null, PROJECT));
@@ -195,7 +221,7 @@ describe('the authority as a Durable Object', () => {
   });
 
   it('commits a `set` and an `apply`, and answers a resent write with its first receipt', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const rendered = valueOf(await stub.render(alice, PROJECT));
     const estimate = {
@@ -217,33 +243,57 @@ describe('the authority as a Durable Object', () => {
     const resent = valueOf(await stub.update(alice, estimate));
     const after = valueOf(await stub.render(alice, PROJECT));
 
+    // After the first read of the log, each write commits twice: its own commit, and the one the
+    // log tells of it.
     expect(set).toStrictEqual({
-      committedRevision: 1,
+      committedRevision: 2,
       deduplicated: false,
       operationId: 'op-title',
     });
     expect(applied).toStrictEqual({
-      committedRevision: 2,
+      committedRevision: 4,
       deduplicated: false,
       operationId: 'op-estimate',
     });
     expect(resent).toStrictEqual({ ...applied, deduplicated: true });
     // `addEstimate(2, 5)`, once.
     expect(after.frame).toMatchObject({
-      fields: { 'todos:t1:estimate': 7, 'todos:t1:title': '一覧を直す' },
+      fields: { [selectedField('estimate')]: 7, [selectedField('title')]: '一覧を直す' },
       operations: ['op-estimate', 'op-title'],
-      revision: 2,
+      revision: 5,
     });
     await expect(stub.stats()).resolves.toMatchObject({
-      commits: 2,
+      commits: 5,
       deduplicated: 1,
-      revision: 2,
-      updaterRuns: 2,
+      revision: 5,
+      // A `set` of a followed row writes the value as sent and runs no updater (`fields.ts`): the
+      // `apply` alone runs one.
+      updaterRuns: 1,
+    });
+  });
+
+  it('counts what a bound write did', async () => {
+    const stub = await opened();
+    const alice = await signIn(stub, 'alice');
+    valueOf(await write(stub, alice, { captures: { by: 2 } }));
+
+    const stats = await stub.stats();
+
+    // After the first read of the log, the write commits twice: its own commit, and the one the log
+    // tells of it.
+    expect(stats).toMatchObject({
+      buildId: BUILD,
+      commits: 3,
+      operations: 1,
+      renders: 1,
+      revision: 3,
+      streams: 0,
+      updaterRuns: 1,
     });
   });
 
   it('refuses a write to a record there is not, and makes none', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     // The counter, rendered for an id no record has: its state binds a field of no record.
     const ghost = valueOf(await stub.render(alice, { ...COUNTER, props: { id: 'ghost' } }));
@@ -255,52 +305,24 @@ describe('the authority as a Durable Object', () => {
       value: 5,
     });
 
-    expect(ghost.frame.fields).toStrictEqual({ 'counters:ghost:count': 0 });
+    expect(ghost.frame.fields).toStrictEqual({ [fieldKey(counterRow('ghost').count)]: 0 });
+    // A followed row's refusal names its table.
     expect(refused).toStrictEqual({
       code: 'NOT_FOUND',
-      message: 'There is no such record.',
+      message: 'There is no such row of counters.',
       ok: false,
       status: 404,
     });
-    await expect(recordsOf(stub, 'counters')).resolves.toStrictEqual(['main', 'other']);
-    await expect(stub.stats()).resolves.toMatchObject({ commits: 0, revision: 0 });
-  });
-
-  it('runs a server operation, whose one transaction lands in one transaction of the object’s storage', async () => {
-    const stub = authority();
-    const alice = await signIn(stub, 'alice');
-    const transactions = await runInDurableObject(stub, (_instance, state) =>
-      vi.spyOn(state.storage, 'transactionSync'),
-    );
-    onTestFinished(() => {
-      transactions.mockRestore();
-    });
-
-    const receipt = valueOf(
-      await operate(stub, alice, {
-        args: [json('p1')],
-        name: 'completeProject',
-        operationId: 'op-complete',
-      }),
-    );
-    const committed = transactions.mock.calls.length;
-    const after = valueOf(await stub.render(alice, PROJECT));
-
-    expect(receipt).toStrictEqual({
-      committedRevision: 1,
-      deduplicated: false,
-      operationId: 'op-complete',
-      result: null,
-    });
-    // Both todos the operation wrote, with its own record and the change, in one of the storage's
-    // transactions: none before its transaction was over.
-    expect(committed).toBe(1);
-    await expect(loggedChanges(stub)).resolves.toStrictEqual([[1, ['todos:t1', 'todos:t2']]]);
-    expect(textOf(after.tree)).toContain('未完了 0 件 / 完了 2 件');
+    // The records are the application's, in its D1: its counters as the seed made them.
+    await expect(
+      orm.select({ id: counters.id }).from(counters).orderBy(asc(counters.id)),
+    ).resolves.toStrictEqual([{ id: 'main' }, { id: 'other' }]);
+    // The first read of the log's alone.
+    await expect(stub.stats()).resolves.toMatchObject({ commits: 1, revision: 1 });
   });
 
   it('runs a resent operation once, answering its first receipt, and refuses its id for another', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const call = {
       args: [json('p1'), form({ title: 'あとで' })],
@@ -316,19 +338,21 @@ describe('the authority as a Durable Object', () => {
     });
     const after = valueOf(await stub.render(alice, PROJECT));
 
-    expect(first).toMatchObject({ committedRevision: 1, deduplicated: false, result: null });
+    // An operation of the application's tables answers no revision of its own; its write is the
+    // commit the log tells of it, after the first read of the log's.
+    expect(first).toMatchObject({ committedRevision: null, deduplicated: false, result: null });
     expect(again).toStrictEqual({ ...first, deduplicated: true });
     expect(other).toMatchObject({ code: 'OPERATION_REUSED', ok: false, status: 409 });
     expect(listed(after)).toHaveLength(3);
     await expect(stub.stats()).resolves.toMatchObject({
-      commits: 1,
+      commits: 2,
       deduplicated: 1,
       operationRuns: 1,
     });
   });
 
   it('refuses an operation its own checks reject, with their message, and commits nothing of it', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const call = {
       args: [json('p1'), form({ title: '  ' })],
@@ -348,56 +372,18 @@ describe('the authority as a Durable Object', () => {
     });
     // Kept as the operation's answer: a resend is refused alike, and runs nothing again.
     expect(again).toStrictEqual(first);
-    expect(after.frame.revision).toBe(0);
+    // The first read of the log's alone.
+    expect(after.frame.revision).toBe(1);
     expect(listed(after)).toStrictEqual(['t1', 't2']);
     await expect(stub.stats()).resolves.toMatchObject({
-      commits: 0,
+      commits: 1,
       deduplicated: 1,
       operationRuns: 1,
     });
   });
 
-  it('keeps nothing an operation wrote in its transaction before it threw', async () => {
-    const kept = await runInDurableObject(authority(), async (_instance, state) => {
-      const regrets = {
-        createAndThrow: async (): Promise<void> => {
-          await db.transaction(async () => {
-            await db.todos.insert({ completed: false, estimate: 0, projectId: 'p1', title: '幻' });
-            throw new Error('changed its mind');
-          });
-        },
-      };
-      const engine = new AuthorityEngine({
-        ...application,
-        operations: { ...operations, 'test/regrets': regrets },
-        sql: durableObjectSql(state.storage),
-      });
-      const { sessionId } = await engine.login('alice');
-      const refused = await rejection(
-        engine.operate(sessionId, {
-          args: [],
-          build: BUILD,
-          module: 'test/regrets',
-          name: 'createAndThrow',
-          operationId: 'op-regret',
-        }),
-      );
-      const [todos] = state.storage.sql
-        .exec<{ n: number }>("SELECT COUNT(*) AS n FROM records WHERE tbl = 'todos'")
-        .toArray();
-      return { refused, revision: engine.revision(), todos: todos?.n };
-    });
-
-    expect(kept.refused).toMatchObject({
-      code: 'OPERATION_REJECTED',
-      message: 'changed its mind',
-      status: 422,
-    });
-    expect(kept).toMatchObject({ revision: 0, todos: 3 });
-  });
-
   it('answers each refusal of a render as a failed result that keeps its status and code', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     await expect(stub.login('mallory')).resolves.toMatchObject({
@@ -421,15 +407,10 @@ describe('the authority as a Durable Object', () => {
     await expect(
       stub.render(alice, { component: PROJECT.component, props: PROJECT.props } as RootRequest),
     ).resolves.toMatchObject({ code: 'INVALID_ROOT', status: 400 });
-    // The todos have no public field, for a page without a session to show.
-    await expect(stub.publicView('todos', 't1')).resolves.toMatchObject({
-      code: 'NOT_FOUND',
-      status: 404,
-    });
   });
 
   it('answers each refusal of a write as a failed result that keeps its status and code', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const title = bindingOf(valueOf(await stub.render(alice, PROJECT)), EDITOR, 'title');
     const sent = { binding: title, operationId: 'op-taken', updaterId: SET_TITLE, value: '一' };
@@ -460,27 +441,12 @@ describe('the authority as a Durable Object', () => {
     ).resolves.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
 
-  it('throws a storage fault the application’s code meets as a fault, not as the session’s refusal', async () => {
-    const stub = authority();
-    const alice = await signIn(stub, 'alice');
-
-    // Asked inside the object, where what it throws is caught: thrown across its RPC, it would be
-    // reported as the object's own uncaught exception besides.
-    await inObject(stub, async (instance, state) => {
-      // No record has been read yet, so the root's first read of one is the storage's.
-      state.storage.sql.exec('ALTER TABLE records RENAME TO records_gone');
-
-      // Read as a refusal, it would render the page as one the session may not see; a fault is
-      // thrown, for the caller to answer as an outcome it does not know.
-      await expect(instance.render(alice, PROJECT)).rejects.toThrow(StorageFaultError);
-    });
-  });
-
-  it('refuses, as the Worker loads, a program of another protocol or build, a module that is none, and a database no `database()` declared', () => {
-    const given = { database: db, operations, programs };
+  it('refuses, as the Worker loads, a program of another protocol or build, a module that is none, and a database of no follow', () => {
+    const given = application;
+    const { programs } = application;
     const otherProtocol = [...programs, { ...counterProgram, protocolVersion: 1 }];
     const otherBuild = [...programs, { ...counterProgram, buildId: 'b_other', component: 'other' }];
-    const noModule = { 'actions/todos': 'todos' } as unknown as typeof operations;
+    const noModule = { 'actions/todos': 'todos' } as unknown as typeof application.operations;
 
     expect(() => authorityObject({ ...given, programs: otherProtocol })).toThrow(
       'was compiled for protocol 1',
@@ -491,13 +457,13 @@ describe('the authority as a Durable Object', () => {
     expect(() => authorityObject({ ...given, operations: noModule })).toThrow(
       'are not a module the authority can run',
     );
-    expect(() => authorityObject({ ...given, database: {} as typeof db })).toThrow(
-      'The authority is given the database `database()`',
+    expect(() => authorityObject({ ...given, database: {} as typeof given.database })).toThrow(
+      "The authority is given the application's database of its follows",
     );
   });
 
   it('refuses a session that signed out, and its bindings with it', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const rendered = valueOf(await stub.render(alice, PROJECT));
 
@@ -516,51 +482,26 @@ describe('the authority as a Durable Object', () => {
     });
     await expect(stub.logout(alice)).resolves.toMatchObject({ ok: false, status: 401 });
   });
-
-  it('shows a record’s public fields to anyone, and counts what it did', async () => {
-    const stub = authority();
-    const alice = await signIn(stub, 'alice');
-    valueOf(await write(stub, alice, { captures: { by: 2 } }));
-
-    const view = await stub.publicView('counters', 'main');
-    const stats = await stub.stats();
-
-    // What anyone may see, and nothing of what the authority's cache made of it.
-    expect(view).toStrictEqual({
-      ok: true,
-      value: {
-        id: 'main',
-        resultVersion: expect.any(String),
-        revision: 1,
-        table: 'counters',
-        values: { count: 2 },
-      },
-    });
-    expect(stats).toMatchObject({
-      buildId: BUILD,
-      commits: 1,
-      operations: 1,
-      renders: 1,
-      revision: 1,
-      streams: 0,
-      updaterRuns: 1,
-    });
-  });
 });
 
+/** The tables an object's storage holds, by name: none of Cloudflare's or SQLite's own. */
+function tablesOf(sql: SqlStorage): readonly string[] {
+  return Array.from(
+    sql.exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+    ),
+    (row) => row.name,
+  );
+}
+
 describe('the object’s storage, as the authority before this one left it', () => {
-  it('is brought up from schema 3 as the object starts again: every record, operation and change kept, and a seed deleted under it still deleted', async () => {
-    const stub = authority();
+  it('is brought up from schema 3 as the object starts again: its revision read on from, and the tables of its records and its log let go of', async () => {
+    const stub = await opened();
     // The object's tables those of schema 3, with their rows, as the authority before this one
     // left them; and the object started again, which opens them.
     await inObject(stub, (_instance, state) => {
       const { sql } = state.storage;
-      const tables = sql
-        .exec<{ name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' AND name NOT GLOB 'sqlite_*'",
-        )
-        .toArray();
-      for (const { name } of tables) {
+      for (const name of tablesOf(sql)) {
         sql.exec(`DROP TABLE ${name}`);
       }
       for (const statement of SCHEMA_3_DATABASE) {
@@ -576,37 +517,41 @@ describe('the object’s storage, as the authority before this one left it', () 
       return {
         schema: sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema'").one()
           .value,
-        tables: sql
-          .exec<{ name: string }>(
-            "SELECT name FROM sqlite_master WHERE name IN ('artifacts', 'children', 'ended', 'seeded', 'views') ORDER BY name",
-          )
-          .toArray(),
+        tables: tablesOf(sql),
       };
     });
+    const revision = (await stub.stats()).revision;
+    valueOf(await stub.poke());
 
+    // Its records, of tables an authority kept, its log of changes and the rest no authority reads
+    // now are let go of, in the object's storage as in a file — the test application's tables are
+    // its own, in D1 — and the tables it lacked are made. What the migration holds of sessions and
+    // receipts is `engine.test.ts`'s, whose clock is within the day Alice's session of schema 3
+    // lasts.
     expect(kept).toStrictEqual({
-      schema: String(SCHEMA_VERSION),
+      schema: '7',
       tables: [
-        { name: 'artifacts' },
-        { name: 'children' },
-        { name: 'ended' },
-        { name: 'seeded' },
-        { name: 'views' },
+        'artifacts',
+        'children',
+        'ended',
+        'meta',
+        'operations',
+        'personal_views',
+        'sessions',
+        'views',
       ],
     });
-    // P1 as it was left, by title: the to-do it made, t1 retitled, and the seed t2 not made again.
-    expect(clientsIn(rendered.tree, 'components/todo-row').map(({ key }) => key)).toStrictEqual([
-      SCHEMA_3_CREATED,
-      't1',
-    ]);
-    expect(rendered.frame.fields['todos:t1:title']).toBe('一覧を直す');
-    await expect(stub.stats()).resolves.toMatchObject({ revision: 3 });
+    // Alice's project, of the application's tables in D1.
+    expect(listed(rendered)).toStrictEqual(['t1', 't2']);
+    // Its revision read on from: the first read of the application's log is the fourth.
+    expect(revision).toBe(3);
+    await expect(stub.stats()).resolves.toMatchObject({ revision: 4 });
   });
 });
 
 describe('the event stream', () => {
   it('opens with a comment at once, which a client reads as no event', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const rendered = valueOf(await stub.render(alice, PROJECT));
 
@@ -620,7 +565,7 @@ describe('the event stream', () => {
   });
 
   it('says at once that the root renders something newer than the page shows', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const stale = valueOf(await stub.render(bob, PROJECT));
     valueOf(await retitle(stub, alice, '一覧を直す'));
@@ -628,11 +573,15 @@ describe('the event stream', () => {
     const events = await subscribe(stub, bob, stale.frame.subscription);
     const first = await events.next();
 
-    expect(first).toStrictEqual({ data: { frame: { revision: 1 } }, event: 'frame' });
+    // The write's own commit, and the one the log tells of it, after the first read of the log's.
+    expect(first).toStrictEqual({
+      data: { frame: { digest: expect.any(String), revision: 3 } },
+      event: 'frame',
+    });
   });
 
   it('says nothing as it opens for a page that shows what the root renders, then each newer render a commit makes', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const rendered = valueOf(await stub.render(bob, PROJECT));
     const events = await subscribe(stub, bob, rendered.frame.subscription);
@@ -642,27 +591,42 @@ describe('the event stream', () => {
     // The page renders its root again itself, once an event says there is something newer.
     const again = valueOf(await stub.render(bob, PROJECT));
 
-    expect(next).toStrictEqual({ data: { frame: { revision: 1 } }, event: 'frame' });
-    expect(again.frame).toMatchObject({ fields: { 'todos:t1:title': '一覧を直す' }, revision: 1 });
+    // Of the write's own commit, after the first read of the log's; the page renders again after
+    // the commit the log tells of it.
+    expect(next).toStrictEqual({
+      data: { frame: { digest: expect.any(String), revision: 2 } },
+      event: 'frame',
+    });
+    expect(again.frame).toMatchObject({
+      fields: { [selectedField('title')]: '一覧を直す' },
+      revision: 3,
+    });
   });
 
   it('says nothing of a commit that changed nothing the root read', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const rendered = valueOf(await stub.render(bob, PROJECT));
     const events = await subscribe(stub, bob, rendered.frame.subscription);
 
-    // The counter, and another project's todos: nothing the page of `p1` reads.
+    // The counter, and another project's todos: nothing the page of `p1` shows. A statement that
+    // names no key depends on its table, so the second renders the page again, which says nothing
+    // of it all the same.
     valueOf(await write(stub, alice));
     valueOf(await operate(stub, alice, { args: [json('p2')], name: 'completeProject' }));
     valueOf(await retitle(stub, alice, '一覧を直す'));
     const next = await events.next();
 
-    expect(next).toStrictEqual({ data: { frame: { revision: 3 } }, event: 'frame' });
+    // The retitle's own commit: after the first read of the log's, the counter's two and the
+    // completion's one.
+    expect(next).toStrictEqual({
+      data: { frame: { digest: expect.any(String), revision: 5 } },
+      event: 'frame',
+    });
   });
 
   it('says so when another session takes the reader’s editing away, which renders the todo read-only', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const rendered = valueOf(await stub.render(bob, PROJECT));
     const events = await subscribe(stub, bob, rendered.frame.subscription);
@@ -679,14 +643,17 @@ describe('the event stream', () => {
     const next = await events.next();
     const after = valueOf(await stub.render(bob, PROJECT));
 
-    expect(next).toStrictEqual({ data: { frame: { revision: 1 } }, event: 'frame' });
+    // After the first read of the log's: the write's own commit, and the one the log tells of it.
+    expect(next).toStrictEqual({
+      data: { frame: { digest: expect.any(String), revision: 3 } },
+      event: 'frame',
+    });
     expect(clientsIn(after.tree, EDITOR)).toHaveLength(0);
     expect(clientsIn(after.tree, 'components/todo-readonly')).toHaveLength(1);
   });
 
   it('renders the root again for a commit it depends on, and for no other', async () => {
-    const seen = await runInDurableObject(authority(), async (_instance, state) => {
-      const engine = new AuthorityEngine({ ...application, sql: durableObjectSql(state.storage) });
+    const seen = await withEngine(authority(), {}, async (engine) => {
       const { sessionId: alice } = await engine.login('alice');
       const { sessionId: bob } = await engine.login('bob');
       const { subscription } = (await engine.render(bob, PROJECT)).frame;
@@ -705,8 +672,10 @@ describe('the event stream', () => {
         });
       };
 
+      // A statement that names no key depends on its table, so a completion of another project's
+      // to-dos is a commit this page depends on too: the commit it does not depend on is of another
+      // table, the counter's.
       await countWith(engine, alice);
-      await complete('p2');
       await wait(50);
       const afterOthers = renders.mock.calls.length;
       await complete('p1');
@@ -718,12 +687,16 @@ describe('the event stream', () => {
     expect(seen).toStrictEqual({
       afterOthers: 0,
       afterP1: 1,
-      value: 'event: frame\ndata: {"frame":{"revision":3}}\n\n',
+      // After the first read of the log's and the counter's two, the commit the log tells of the
+      // completion.
+      value: expect.stringMatching(
+        /^event: frame\ndata: \{"frame":\{"digest":"[^"]+","revision":4\}\}\n\n$/u,
+      ),
     });
   });
 
   it('sends `revoked` once the session signs out, and ends', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const rendered = valueOf(await stub.render(alice, PROJECT));
     const events = await subscribe(stub, alice, rendered.frame.subscription);
@@ -731,16 +704,20 @@ describe('the event stream', () => {
     valueOf(await stub.logout(alice));
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });
 
   it('sends `revoked` once the session expires, with nothing committed, and ends', async () => {
-    const stub = authority();
+    const stub = await opened();
     const bob = await signIn(stub, 'bob');
     const rendered = valueOf(await stub.render(bob, PROJECT));
     // A day's session, shortened to half a second: long enough to open the stream within it.
@@ -751,46 +728,52 @@ describe('the event stream', () => {
 
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });
 
   it('ends without `revoked` where the root fails to render, for the browser to open it again', async () => {
-    const read = await runInDurableObject(authority(), async (_instance, state) => {
-      let failing = false;
-      const flaky = program('test/flaky', async (_props, $) => {
-        await requireUser();
-        const main = await db.counters.get('main');
-        if (failing) {
-          throw new Error('broken');
-        }
-        return $.h('p', null, main?.count ?? 0);
-      });
-      const engine = new AuthorityEngine({
-        ...application,
-        programs: [...programs, flaky],
-        sql: durableObjectSql(state.storage),
-      });
-      const { sessionId } = await engine.login('alice');
-      const { subscription } = (await engine.render(sessionId, rootOf('test/flaky'))).frame;
-      const stream = await new EventStreams(engine).open(sessionId, subscription);
-      const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
-      await reader.read();
-      failing = true;
-
-      await countWith(engine, sessionId);
-      return reader.read();
+    let failing = false;
+    const flaky = program('test/flaky', async (_props, $) => {
+      await requireUser();
+      const [main] = await orm
+        .select({ count: counters.count })
+        .from(counters)
+        .where(eq(counters.id, 'main'));
+      if (failing) {
+        throw new Error('broken');
+      }
+      return $.h('p', null, main?.count ?? 0);
     });
+    const read = await withEngine(
+      authority(),
+      { programs: [...application.programs, flaky] },
+      async (engine) => {
+        const { sessionId } = await engine.login('alice');
+        const { subscription } = (await engine.render(sessionId, rootOf('test/flaky'))).frame;
+        const stream = await new EventStreams(engine).open(sessionId, subscription);
+        const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+        await reader.read();
+        failing = true;
+
+        await countWith(engine, sessionId);
+        return reader.read();
+      },
+    );
 
     expect(read).toStrictEqual({ done: true, value: undefined });
   });
 
   it('refuses a stream to a session that may not follow the root, with no stream left open', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const { subscription } = valueOf(await stub.render(alice, PROJECT)).frame;
 
@@ -813,7 +796,7 @@ describe('the event stream', () => {
   });
 
   it('lets go of a stream its reader cancels', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const rendered = valueOf(await stub.render(bob, PROJECT));
     const events = await subscribe(stub, bob, rendered.frame.subscription);
@@ -829,8 +812,7 @@ describe('the event stream', () => {
   });
 
   it('says it is alive while nothing is committed', async () => {
-    const chunks = await runInDurableObject(authority(), async (_instance, state) => {
-      const engine = new AuthorityEngine({ ...application, sql: durableObjectSql(state.storage) });
+    const chunks = await withEngine(authority(), {}, async (engine) => {
       const { sessionId } = await engine.login('alice');
       const { subscription } = (await engine.render(sessionId, PROJECT)).frame;
       const stream = await new EventStreams(engine, 10).open(sessionId, subscription);
@@ -844,8 +826,7 @@ describe('the event stream', () => {
   });
 
   it('says it is alive on time while commits it renders the root again for change nothing it shows', async () => {
-    const chunks = await runInDurableObject(authority(), async (_instance, state) => {
-      const engine = new AuthorityEngine({ ...application, sql: durableObjectSql(state.storage) });
+    const chunks = await withEngine(authority(), {}, async (engine) => {
       const { sessionId } = await engine.login('alice');
       const done = { filter: 'done', projectId: 'p1' };
       const { subscription } = (await engine.render(sessionId, { ...PROJECT, props: done })).frame;
@@ -878,38 +859,43 @@ describe('the event stream', () => {
   });
 
   it('follows what the application’s code read after it waited on a timer', async () => {
-    const value = await runInDurableObject(authority(), async (_instance, state) => {
-      // Its read made after a wait: the render's context has to reach it, for the authority to
-      // answer the read and note it.
-      const patient = program('test/patient', async (_props, $) => {
-        await requireUser();
-        await wait(20);
-        const todo = await db.todos.get('t1');
-        return $.h('p', null, todo?.completed === true ? '完了' : '未完了');
-      });
-      const engine = new AuthorityEngine({
-        ...application,
-        programs: [...programs, patient],
-        sql: durableObjectSql(state.storage),
-      });
-      const { sessionId } = await engine.login('alice');
-      const { subscription } = (await engine.render(sessionId, rootOf('test/patient'))).frame;
-      const stream = await new EventStreams(engine).open(sessionId, subscription);
-      const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
-      await reader.read();
-
-      await engine.operate(sessionId, {
-        args: [{ json: 'p1' }],
-        build: BUILD,
-        module: 'actions/todos',
-        name: 'completeProject',
-        operationId: 'op-complete',
-      });
-      const read = await reader.read();
-      await reader.cancel();
-      return read.value;
+    // Its read made after a wait: the render's context has to reach it, for the authority to answer
+    // the read and note it.
+    const patient = program('test/patient', async (_props, $) => {
+      await requireUser();
+      await wait(20);
+      const [todo] = await orm
+        .select({ completed: todos.completed })
+        .from(todos)
+        .where(eq(todos.id, 't1'));
+      return $.h('p', null, todo?.completed === true ? '完了' : '未完了');
     });
+    const value = await withEngine(
+      authority(),
+      { programs: [...application.programs, patient] },
+      async (engine) => {
+        const { sessionId } = await engine.login('alice');
+        const { subscription } = (await engine.render(sessionId, rootOf('test/patient'))).frame;
+        const stream = await new EventStreams(engine).open(sessionId, subscription);
+        const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+        await reader.read();
 
-    expect(value).toBe('event: frame\ndata: {"frame":{"revision":1}}\n\n');
+        await engine.operate(sessionId, {
+          args: [{ json: 'p1' }],
+          build: BUILD,
+          module: 'actions/todos',
+          name: 'completeProject',
+          operationId: 'op-complete',
+        });
+        const read = await reader.read();
+        await reader.cancel();
+        return read.value;
+      },
+    );
+
+    // The commit the log tells of the operation's write, after the first read of the log's.
+    expect(value).toMatch(
+      /^event: frame\ndata: \{"frame":\{"digest":"[^"]+","revision":2\}\}\n\n$/u,
+    );
   });
 });

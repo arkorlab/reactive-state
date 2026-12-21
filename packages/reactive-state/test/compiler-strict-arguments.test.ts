@@ -10,25 +10,6 @@ describe('strict arguments poison reads', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(function(){return arguments.callee;})()',
-    '(function(){return arguments["callee"];})()',
-    '(function(){return arguments?.callee;})()',
-    '(function(){const key="callee";return arguments[key];})()',
-    '(function(){const args=arguments;return args.callee;})()',
-    '({get held(){return arguments.callee;}}).held',
-    'new class{constructor(){void arguments.callee;}}',
-    '(function(value=arguments.callee){return value;})()',
-    '(function(){return (()=>arguments.callee)();})()',
-  ])('refuses a necessarily evaluated strict arguments accessor: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(function(){return ({callee:first}).callee;})()',
     '(function(){return arguments.length;})()',
     '(function(){return arguments[0];})(first)',

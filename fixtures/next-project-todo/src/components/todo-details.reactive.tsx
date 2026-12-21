@@ -1,6 +1,8 @@
+import { eq } from 'drizzle-orm';
 import { requireUser } from '@/auth';
-import { db } from '@/db';
+import { orm } from '@/db';
 import { requireProjectAccess } from '@/permissions';
+import { todos } from '@/schema';
 import TodoEditor from '@/components/todo-editor.reactive';
 import TodoReadOnly from '@/components/todo-readonly.reactive';
 
@@ -9,10 +11,13 @@ export default async function TodoDetails({ projectId, id }: {
 }) {
   const user = await requireUser();
   const access = await requireProjectAccess(user, projectId);
-  const todo = await db.todos.get(id);
+  const [todo] = await orm
+    .select({ projectId: todos.projectId })
+    .from(todos)
+    .where(eq(todos.id, id));
 
   // No hooks precede/follow this conditional in this component.
-  if (todo === null || todo.projectId !== projectId) {
+  if (todo === undefined || todo.projectId !== projectId) {
     return <p role="status">選択した Todo は削除または移動されました。</p>;
   }
 

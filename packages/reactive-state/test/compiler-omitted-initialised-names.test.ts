@@ -41,7 +41,7 @@ import { compilerApplications } from './support/compiler-applications.ts';
 function siteOnly(declaration: string, id: string): Readonly<Record<string, string>> {
   return {
     'components/site-only.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import { LABEL } from '@/domain/site-label';",
       'export default function SiteOnly({ projectId, first, label }: { projectId: string; first: string; label: string }) {',

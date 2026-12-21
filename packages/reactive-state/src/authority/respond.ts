@@ -3,8 +3,8 @@ import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:
 
 import { ASSERTED_SESSION_HEADER, assertedOfHeader } from '../asserted.ts';
 import type { SessionId } from '../client/contract.ts';
-import { INTERNAL_HEADER, SESSION_COOKIE } from '../program.ts';
-import { HTTP_BAD_REQUEST, HTTP_PAYLOAD_TOO_LARGE } from '../status.ts';
+import { INTERNAL_HEADER, LINES_TYPE, SESSION_COOKIE } from '../program.ts';
+import { HTTP_BAD_REQUEST, HTTP_OK, HTTP_PAYLOAD_TOO_LARGE } from '../status.ts';
 import { AuthorityError } from './errors.ts';
 
 /**
@@ -33,6 +33,29 @@ export function json(
     ...headers,
   });
   res.end(JSON.stringify(value));
+}
+
+/**
+ * A render's answer, and — where it deferred parts — the parts after it on the same response, a
+ * line of JSON each (`LINES_TYPE`): the answer at once, the parts once the authority has rendered
+ * them, in the turn it answered in.
+ */
+export async function answerRendered(
+  res: ServerResponse,
+  answer: unknown,
+  parts: Promise<unknown> | undefined,
+): Promise<void> {
+  if (parts === undefined) {
+    json(res, HTTP_OK, answer);
+    return;
+  }
+  res.writeHead(HTTP_OK, {
+    'Cache-Control': 'no-store',
+    'Content-Type': `${LINES_TYPE}; charset=utf-8`,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.write(`${JSON.stringify(answer)}\n`);
+  res.end(`${JSON.stringify(await parts)}\n`);
 }
 
 /**

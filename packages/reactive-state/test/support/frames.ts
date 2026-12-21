@@ -64,7 +64,14 @@ export function deferred<T>(): Deferred<T> {
  * The kinds of a rendered node: no object a prop's JSON holds is of one, as the authority refuses
  * JSON shaped as something rendered, whereas JSON of any other `kind` is JSON.
  */
-const NODE_KINDS: ReadonlySet<unknown> = new Set(['client', 'element', 'fragment', 'module']);
+const NODE_KINDS: ReadonlySet<unknown> = new Set([
+  'client',
+  'deferred',
+  'element',
+  'fragment',
+  'module',
+  'shared',
+]);
 
 /**
  * Whether a prop's value is something rendered, as the authority tells one from JSON: a node, or a
@@ -99,6 +106,13 @@ function* nodesOf(tree: Rendered): Generator<Exclude<Rendered, readonly Rendered
   }
   if (node.kind === 'client') {
     yield* partNodes(node.part);
+    return;
+  }
+  if (node.kind === 'shared') {
+    yield* nodesOf(node.tree);
+    return;
+  }
+  if (node.kind === 'deferred') {
     return;
   }
   yield* nodesOf(node.children);

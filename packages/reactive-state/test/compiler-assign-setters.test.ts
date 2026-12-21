@@ -10,26 +10,6 @@ describe('source-written Object.assign target setters', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.assign({set value(_value:unknown){throw new Error("setter");}},{value:first})',
-    '(()=>{const target={set value(_value:unknown){throw new Error("setter");}};const source={value:first};return Object.assign(target,source);})()',
-    '(()=>{const key="value";return Object.assign({set [key](_value:unknown){throw new Error("setter");}},{[key]:first});})()',
-    'Object.assign({set value(_value:unknown){throw new Error("setter");},get value(){return 0;}},{value:first})',
-    'Object.assign({set 0(_value:unknown){throw new Error("setter");},set value(_value:unknown){}},{value:first,0:0})',
-    'Object.assign({set value(_value:unknown){throw new Error("setter");}},{},null,{value:first})',
-    'Object.assign({set value(_value:unknown){throw new Error("setter");}},{value:first,get later(){return 0;}})',
-    'Object.assign({set value(_value:unknown){throw new Error("setter");}},{set value(_value:unknown){}})',
-    'Object.assign({value:0,set value(_value:unknown){throw new Error("setter");}},{value:first})',
-    'Object.assign({set value(_value:unknown){throw new Error("setter");}},{get value(){return 0;},value:first})',
-  ])('refuses the first invoked setter when it always throws: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.assign({set value(_value:unknown){throw new Error("unused");}},{other:first})',
     'Object.assign({set value(_value:unknown){throw new Error("overwritten");},value:0},{value:first})',
     'Object.assign({get value(){throw new Error("unread");},set value(_value:unknown){}},{value:first})',

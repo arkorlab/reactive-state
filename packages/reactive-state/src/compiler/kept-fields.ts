@@ -10,9 +10,11 @@ import {
   isClassDeclaration,
   isDeleteExpression,
   isElementAccessExpression,
+  isExpressionWithTypeArguments,
   isForInStatement,
   isForOfStatement,
   isIdentifier,
+  isInterfaceDeclaration,
   isMetaProperty,
   isNewExpression,
   isNonNullExpression,
@@ -31,7 +33,9 @@ import {
   isSpreadElement,
   isStringLiteral,
   isTemplateExpression,
+  isTypeAliasDeclaration,
   isTypeOfExpression,
+  isTypeParameterDeclaration,
   isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
@@ -42,9 +46,10 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
+import { declarationOf } from './block-declarations.ts';
 import { unwrapped } from './bounded.ts';
-import { declarationOf } from './framed-declarations.ts';
-import { isTypeOnly, readsBinding } from './scope.ts';
+import { readsBinding } from './scope.ts';
+import { isTypeNode } from './type-nodes.ts';
 
 /** Instance fields whose private class is constructed only as its module loads, without escaping. */
 const STARTUP = new WeakMap<ClassDeclaration, boolean>();
@@ -167,7 +172,12 @@ function everyReference(name: Identifier, permits: (reference: Identifier) => bo
   const binding = declarationOf(name);
   const pending: Node[] = [name.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeOnly(node)) {
+    if (
+      (isTypeNode(node) && !isExpressionWithTypeArguments(node)) ||
+      isInterfaceDeclaration(node) ||
+      isTypeAliasDeclaration(node) ||
+      isTypeParameterDeclaration(node)
+    ) {
       continue;
     }
     if (

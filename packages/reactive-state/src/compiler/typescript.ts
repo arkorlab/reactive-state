@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import {
   API,
   DiagnosticCategory,
@@ -9,7 +7,10 @@ import {
 } from 'typescript/sync';
 
 import { ReactiveCompileError } from './errors.ts';
+import { scriptKindName } from './script-kinds.ts';
 import { defaultTypeSession, type TypeSession } from './type-checker.ts';
+
+export { isScript } from './script-kinds.ts';
 
 /**
  * TypeScript 7's compiler, through the API 7.1 publishes: `typescript/sync` starts the native
@@ -24,23 +25,6 @@ export function openTypeScript(cwd: string = process.cwd()): API {
 /** A diagnostic's category is a number on the wire; `DiagnosticCategory` is the enum it names. */
 const ERROR: number = DiagnosticCategory.Error;
 
-/** How a module's file is parsed, by its extension. */
-const KINDS: ReadonlyMap<string, ScriptKind> = new Map([
-  ['.cjs', ScriptKind.JS],
-  ['.cts', ScriptKind.TS],
-  ['.js', ScriptKind.JS],
-  ['.jsx', ScriptKind.JSX],
-  ['.mjs', ScriptKind.JS],
-  ['.mts', ScriptKind.TS],
-  ['.ts', ScriptKind.TS],
-  ['.tsx', ScriptKind.TSX],
-]);
-
-/** Whether a file is one the compile can parse: TypeScript or JavaScript, with or without JSX. */
-export function isScript(file: string): boolean {
-  return KINDS.has(path.extname(file));
-}
-
 /**
  * Parses a module of the application's: `fileName` names it, and its extension says how it is
  * parsed. The source file is held by the compiler process until the lease returned is disposed.
@@ -53,7 +37,7 @@ export function parseModule(
   source: string,
   session: TypeSession = defaultTypeSession(api),
 ): RetainedSourceFile {
-  const kind = KINDS.get(path.extname(fileName)) ?? ScriptKind.TSX;
+  const kind = ScriptKind[scriptKindName(fileName)];
   const parsed = api.createSourceFile(fileName, source, { scriptKind: kind });
   session.add(parsed.sourceFile, fileName, source);
   return parsed;

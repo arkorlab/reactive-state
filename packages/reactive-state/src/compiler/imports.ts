@@ -8,11 +8,12 @@ import {
 } from 'typescript/ast';
 
 import type { Fail } from './errors.ts';
-import { FRAMEWORK, type ModuleClass } from './modules.ts';
+import { FRAMEWORK } from './module-names.ts';
+import type { ModuleClass } from './modules.ts';
 
 /**
  * What a component, or a module of custom hooks, imports, and what each output imports of it.
- * `framework/react`'s `useReactiveState` is the compiler's one intrinsic; every other module is the
+ * The package root's `useReactiveState` is the compiler's one intrinsic. Every other module is the
  * application's or a library's, and each output imports what it reads of one as the source wrote
  * it — or, for a module the compile writes a copy or a stub of, from that — and the types it names
  * as types alone, which `verbatimModuleSyntax` erases.
@@ -31,7 +32,7 @@ const RETIRED: ReadonlyMap<string, string> = new Map([
  * The names the outputs declare at their own top level or import, which an import of the source's
  * would collide with: the authority's program's, the Client Component's and the root's.
  */
-const DECLARED_BY_OUTPUTS: ReadonlySet<string> = new Set([
+export const DECLARED_BY_OUTPUTS: ReadonlySet<string> = new Set([
   'actionRef',
   'buildId',
   'ClientPartProps',
@@ -60,22 +61,31 @@ const DECLARED_BY_OUTPUTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The names an authority's program declares itself (`emit-authority.ts`), which an import it writes
- * for an update may not take. Not `shareable`, which a shared child's program exports under a name
- * none of its own takes (`ImportPlan.free`), whatever its imports are named.
+ * The names an authority's program declares itself (`emit-authority.ts`), or reads as a global in
+ * what it writes of its own — `Object` of `Object.freeze`, the `undefined` of an optional chain,
+ * `Readonly` and `Record` of the types it writes, the parameters `_$` and `_props` — which an import
+ * it writes for an update may not take.
+ * Not `shareable`, which a shared child's program exports under a name none of its own takes
+ * (`ImportPlan.free`), whatever its imports are named.
  */
 export const PROGRAM_NAMES: ReadonlySet<string> = new Set([
+  '_$',
+  '_props',
   'actionRef',
   'buildId',
   'component',
   'componentRef',
   'evaluate',
   'moduleRef',
+  'Object',
   'ProgramUpdater',
   'protocolVersion',
+  'Readonly',
+  'Record',
   'RenderScope',
   'States',
   'StatesOf',
+  'undefined',
   'updaters',
   'writable',
 ]);
@@ -151,7 +161,7 @@ function specifierOf(declaration: ImportDeclaration, sourceFile: SourceFile, fai
       declaration,
     );
   }
-  if (specifier !== FRAMEWORK && specifier.startsWith('framework/')) {
+  if (specifier.startsWith('framework/')) {
     fail(
       `\`${specifier}\` is not a module of the framework: a component imports \`${INTRINSIC}\` from \`${FRAMEWORK}\`, and the application's own modules.`,
       declaration,
@@ -201,7 +211,7 @@ function specifierOf(declaration: ImportDeclaration, sourceFile: SourceFile, fai
   return specifier;
 }
 
-/** `import { useReactiveState } from 'framework/react'`, by name and under that name. */
+/** `import { useReactiveState } from '@arkorlab/reactive-state'`, by name and under that name. */
 function intrinsicOf(
   declaration: ImportDeclaration,
   sourceFile: SourceFile,
@@ -315,7 +325,10 @@ function localOf(line: ImportLine): string {
  * its first runtime line does — a type-only import is erased, so one before it moves nothing — and
  * a module read as types alone where its first line does.
  */
-export function importDeclarations(lines: readonly ImportLine[]): readonly string[] {
+export function importDeclarations(
+  lines: readonly ImportLine[],
+  evaluateFirst?: ReadonlyMap<string, string>,
+): readonly string[] {
   const byModule = new Map<
     string,
     { first: number; run: ImportLine[]; from: string; typed: ImportLine[] }
@@ -336,7 +349,11 @@ export function importDeclarations(lines: readonly ImportLine[]): readonly strin
   }
   return [...byModule.values()]
     .toSorted((one, other) => one.first - other.first)
-    .flatMap(({ from, run, typed }) => moduleImports(run, typed, from));
+    .flatMap(({ from, run, typed }) => {
+      const declarations = moduleImports(run, typed, from);
+      const original = evaluateFirst?.get(from);
+      return original === undefined ? declarations : [`import ${original};`, ...declarations];
+    });
 }
 
 /** The import declarations of one module's runtime and type-only bindings. */

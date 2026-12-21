@@ -2,8 +2,8 @@ import { evictDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import type { Json } from '../../src/program.ts';
-import { BUILD } from '../support/program.ts';
-import { authority, signIn, valueOf } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import { opened, signIn, valueOf } from './helpers.ts';
 
 /**
  * The session change an operation asks for (`changeSession`), across the object's RPC: answered
@@ -24,7 +24,7 @@ function call(name: string, args: readonly Json[], operationId: string) {
 
 describe('the session change an operation asks for, on the object', () => {
   it('crosses the RPC beside the result, on a resend and after the object was evicted', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
     const sent = call('switchTeam', ['team-2'], 'op-switch');
 
@@ -43,7 +43,7 @@ describe('the session change an operation asks for, on the object', () => {
   });
 
   it('is answered by an operation that asked for none as it was answered before', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     const receipt = valueOf(await stub.operate(alice, call('stayPut', [], 'op-stay')));
@@ -54,7 +54,7 @@ describe('the session change an operation asks for, on the object', () => {
   it.each(['switchThenRefuse', 'switchThenForbid', 'switchThenThrow'])(
     'is none of %s, which did not succeed',
     async (name) => {
-      const stub = authority();
+      const stub = await opened();
       const alice = await signIn(stub, 'alice');
 
       const answer = await stub.operate(alice, call(name, [], 'op-fails'));

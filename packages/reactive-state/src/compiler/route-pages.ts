@@ -1,29 +1,43 @@
 import {
-  type Expression,
+  type CallExpression,
   type ImportDeclaration,
-  isCallExpression,
   isExportDeclaration,
+  isExternalModuleReference,
   isImportDeclaration,
+  isImportEqualsDeclaration,
+  isIdentifier,
   isNamedImports,
+  isNamedExports,
   isNamespaceImport,
-  isNoSubstitutionTemplateLiteral,
   isStringLiteral,
-  isTypeAssertion,
   type Node,
   type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
+import { browserOnlyIn } from './browser-only.ts';
 import type { DatabaseExport } from './database-handle.ts';
 import { defaultImportNames } from './default-imports.ts';
+import { discardedRead } from './discarded-binding-read.ts';
 import type { CompiledComponent } from './emit-app.ts';
+import { failIn } from './errors.ts';
+import {
+  callsRequire,
+  heldRequireIn,
+  isImport,
+  literalSpecifier,
+  moduleGlob,
+} from './load-specifiers.ts';
+import type { ChildJudgement } from './manifest.ts';
 import type { ModuleClass, Modules } from './modules.ts';
 import { type PageRender, pageRenderOf } from './page-render.ts';
 import { pageShapeOf } from './page-shape.ts';
-import { exportedNames, importEqualsSpecifier, type Reach } from './reach.ts';
-import type { PageEntry, RouteName } from './route-scan.ts';
+import type { Facts } from './reach-facts.ts';
+import type { Reach } from './reach.ts';
+import { importedAt } from './read-declarations.ts';
+import type { Readings } from './readings.ts';
+import type { AppLayout, PageEntry, RouteName } from './route-scan.ts';
+import { isTypeOnly, readsBinding } from './scope.ts';
 
 /**
  * A page of the application, read for the root it renders: a page of a root of its route's params
@@ -40,16 +54,45 @@ export interface RoutingContext {
   readonly components: readonly CompiledComponent[];
   /**
    * The application's database, where the compile resolves the one it names: what is written
-   * through a table of it is a commit the authority tracks, which no route's judgement takes for
+   * through its Drizzle is a commit the authority tracks, which no route's judgement takes for
    * state kept.
    */
   readonly database: DatabaseExport | undefined;
+  /**
+   * The modules the build's outputs import by a name the build was given (`registeredRoots`): files
+   * the application runs (`filesRun`), whatever imports them. None of a build that shares nothing,
+   * which judges no route and reads no module for it.
+   */
+  readonly registered: readonly string[];
   /** Runs `run`, recording what it refuses. */
   readonly attempt: <T>(run: () => T) => T | undefined;
   /**
-   * Whether the application turned sharing off (`share: false`): no route's view is every visitor's.
+   * Each component's judgement as a shared child (`childJudgements`), by id, of `roots`, the files
+   * the application runs (`filesRun`) — its route middleware's among them, which the routes'
+   * reading compiles first: what a shell's tree renders of them inside a `<Suspense>` is every
+   * visitor's, and no hole (`judgeShell`).
+   */
+  readonly childrenOf: (
+    roots: readonly string[],
+    reach: Reach,
+  ) => ReadonlyMap<string, ChildJudgement>;
+  /**
+   * Whether the application turned sharing off (`share: false`): no route's view is every visitor's,
+   * and none is a shell.
    */
   readonly unshared?: boolean | undefined;
+  /** Whether the caller reads no shell, so that none is judged (`CompileOptions.shells`). */
+  readonly unshelled?: boolean | undefined;
+  /** Whether the application reads its own sessions (`session`): none of its routes is a shell. */
+  readonly ownSessions?: boolean | undefined;
+  readonly layout?: AppLayout | undefined;
+  readonly judged?: Map<string, Facts> | undefined;
+  /**
+   * What answers the judgement's questions of the application's code — of each `Reach` the routes
+   * and the children are judged by, and of what a route middleware's statements read that nothing
+   * tracks (`Readings.sharing`): the loader's (`Modules.readings`) where none is given.
+   */
+  readonly sharing?: Readings['sharing'] | undefined;
 }
 
 /** A page of one reactive root, read: the route it registers, its root, and the root's props. */
@@ -132,16 +175,42 @@ export function shapedPage(
 }
 
 /** Whether an import brings a value, rather than types alone or only a module's side effects. */
-function importsValue(statement: ImportDeclaration): boolean {
+function importsValue(statement: ImportDeclaration, read: ReadonlySet<string>): boolean {
   const clause = statement.importClause;
   if (clause === undefined || clause.phaseModifier === SyntaxKind.TypeKeyword) return false;
-  if (clause.name !== undefined) return true;
+  if (clause.name !== undefined && read.has(clause.name.text)) return true;
   const named = clause.namedBindings;
   return (
     named !== undefined &&
-    (isNamespaceImport(named) ||
-      (isNamedImports(named) && named.elements.some((element) => !element.isTypeOnly)))
+    (isNamespaceImport(named)
+      ? read.has(named.name.text)
+      : isNamedImports(named) &&
+        named.elements.some((element) => !element.isTypeOnly && read.has(element.name.text)))
   );
+}
+
+/** Runtime reads of the page's imported bindings, excluding erased uses and lexical shadows. */
+function importedReads(sourceFile: SourceFile): ReadonlySet<string> {
+  const read = new Set<string>();
+  const visit = (at: Node): void => {
+    if (
+      isImportDeclaration(at) ||
+      (isImportEqualsDeclaration(at) && isExternalModuleReference(at.moduleReference)) ||
+      isTypeOnly(at)
+    )
+      return;
+    if (
+      isIdentifier(at) &&
+      readsBinding(at) &&
+      !discardedRead(at) &&
+      importedAt(at, at.text) !== undefined
+    ) {
+      read.add(at.text);
+    }
+    at.forEachChild(visit);
+  };
+  sourceFile.forEachChild(visit);
+  return read;
 }
 
 /**
@@ -152,13 +221,21 @@ export function rootsImported(
   page: Pick<PageEntry, 'file'>,
   modules: Modules,
   reach: Reach,
+  guarded = false,
 ): readonly { readonly root: string; readonly at: Node }[] {
   const { sourceFile } = modules.parse(page.file, false);
+  const inspect = guarded
+    ? (file: string) => {
+        checkLoadedFile(file, modules);
+      }
+    : undefined;
+  inspect?.(page.file);
+  const read = importedReads(sourceFile);
   const imported = sourceFile.statements.flatMap((statement) => {
     if (
       !isImportDeclaration(statement) ||
       !isStringLiteral(statement.moduleSpecifier) ||
-      !importsValue(statement)
+      !importsValue(statement, read)
     ) {
       return [];
     }
@@ -167,95 +244,135 @@ export function rootsImported(
     const namespace =
       clause?.phaseModifier !== SyntaxKind.TypeKeyword &&
       named !== undefined &&
-      isNamespaceImport(named);
+      isNamespaceImport(named) &&
+      read.has(named.name.text);
     const target = modules.targetOf(statement.moduleSpecifier.text, page.file);
     if (target.kind === 'component') {
-      return target.id !== undefined && (namespace || defaultImportNames(statement).length > 0)
+      return target.id !== undefined &&
+        (namespace || defaultImportNames(statement).some((name) => read.has(name.text)))
         ? [{ at: statement, root: target.id }]
         : [];
     }
     if (target.file === undefined) return [];
-    const roots = reach.renderedComponents([target.file], true);
+    const roots = reach.renderedComponents([target.file], true, inspect);
     return [...roots].map((root) => ({ at: statement, root }));
   });
-  return [
-    ...imported,
-    ...rootsDeclared(sourceFile, modules, reach),
-    ...rootsLoaded(sourceFile, modules, reach),
-  ];
+  return [...imported, ...rootsLoaded(sourceFile, modules, reach, { inspect, read })];
 }
 
-/** Value declarations use the same re-export and external-import names as transitive reach. */
-function rootsDeclared(
-  sourceFile: SourceFile,
-  modules: Modules,
-  reach: Reach,
-): readonly { readonly root: string; readonly at: Node }[] {
-  return sourceFile.statements.flatMap((statement) => {
-    const external = importEqualsSpecifier(statement);
-    if (external !== undefined)
-      return loadedComponents(modules.targetOf(external, sourceFile.fileName), reach).map(
-        (root) => ({ at: statement, root }),
-      );
-    if (
-      !isExportDeclaration(statement) ||
-      statement.moduleSpecifier === undefined ||
-      !isStringLiteral(statement.moduleSpecifier)
-    )
-      return [];
-    const names = exportedNames(statement);
-    if (names === undefined || names.length === 0) return [];
-    const target = modules.targetOf(statement.moduleSpecifier.text, sourceFile.fileName);
-    return loadedComponents(target, reach).map((root) => ({ at: statement, root }));
-  });
-}
-
-/** `node` past the parentheses, casts, `satisfies`, `!` and angle-bracket assertions around it. */
-function literalOf(node: Expression): Expression {
-  let each = unwrapped(node);
-  while (isTypeAssertion(each)) {
-    each = unwrapped(each.expression);
+/** Runtime import assignments and value-bearing re-exports retain their original module edge. */
+function declaredLoad(at: Node, read: ReadonlySet<string>): string | undefined {
+  if (isImportEqualsDeclaration(at)) {
+    const reference = at.moduleReference;
+    return !at.isTypeOnly &&
+      read.has(at.name.text) &&
+      isExternalModuleReference(reference) &&
+      isStringLiteral(reference.expression)
+      ? reference.expression.text
+      : undefined;
   }
-  return each;
+  if (!isExportDeclaration(at) || at.isTypeOnly) return undefined;
+  const clause = at.exportClause;
+  if (
+    clause !== undefined &&
+    isNamedExports(clause) &&
+    !clause.elements.some((each) => !each.isTypeOnly)
+  )
+    return undefined;
+  return at.moduleSpecifier !== undefined && isStringLiteral(at.moduleSpecifier)
+    ? at.moduleSpecifier.text
+    : undefined;
+}
+
+/** Whether `at` loads a module as it runs: `import(…)`, or a call of CommonJS's `require`. */
+function nativeModuleLoad(at: Node): at is CallExpression {
+  return isImport(at) || callsRequire(at);
 }
 
 /**
  * Literal module loads keep their source location without guessing a computed specifier: a literal
  * is one past the parentheses and the assertions around it.
  */
-function loadedSpecifier(at: Node): string | undefined {
-  if (!isCallExpression(at)) return undefined;
-  const nativeLoad =
-    at.expression.kind === SyntaxKind.ImportKeyword ||
-    globalPathOf(unwrapped(at.expression))?.join('.') === 'require';
-  if (!nativeLoad) return undefined;
-  const [argument] = at.arguments;
-  const specifier = argument === undefined ? undefined : literalOf(argument);
-  return specifier !== undefined &&
-    (isStringLiteral(specifier) || isNoSubstitutionTemplateLiteral(specifier))
-    ? specifier.text
-    : undefined;
+function loadedSpecifier(at: Node, read: ReadonlySet<string>): string | undefined {
+  const declared = declaredLoad(at, read);
+  if (declared !== undefined) return declared;
+  return nativeModuleLoad(at) ? literalSpecifier(at.arguments[0]) : undefined;
+}
+
+/**
+ * Whether `at` loads a module it does not name: a native load of a specifier that is no literal, or a
+ * bundler's load of what a pattern matches (`moduleGlob`).
+ */
+function loadsUnnamed(at: Node): boolean {
+  return nativeModuleLoad(at)
+    ? literalSpecifier(at.arguments[0]) === undefined
+    : moduleGlob(at) !== undefined;
+}
+
+/** Why a load the compile cannot name is refused of a page under a route guard. */
+const UNNAMED =
+  'The compile cannot name a server module load under a route guard: a root it renders could have no registered route, so the guard would be left out where the root renders.';
+
+/**
+ * Refuses an unnamed server load whose possible roots cannot retain their enclosing guard: one whose
+ * specifier is no literal, and a read of `require` that is no call of it (`heldRequireIn`), which may
+ * load any module.
+ */
+function checkLoadedFile(file: string, modules: Modules): void {
+  const { sourceFile } = modules.parse(file, false);
+  const fail = failIn(sourceFile, modules.nameOf(file));
+  const skips = browserOnlyIn(sourceFile);
+  const held = heldRequireIn(sourceFile, skips);
+  if (held !== undefined) {
+    fail(
+      `${UNNAMED} \`require\` is read here otherwise than to call it, so it may load any module: load the module by \`require('./x')\` or an \`import\`, or keep the load in browser-only code.`,
+      held,
+    );
+  }
+  const pending: Node[] = [sourceFile];
+  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (skips(at)) continue;
+    if (loadsUnnamed(at)) {
+      fail(`${UNNAMED} Use a literal module specifier, or keep the load in browser-only code.`, at);
+    }
+    at.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
 }
 
 /** The roots an explicitly loaded local module can render, at the authority boundary. */
-function loadedComponents(target: ModuleClass, reach: Reach): readonly string[] {
+function loadedComponents(
+  target: ModuleClass,
+  reach: Reach,
+  inspect: ((file: string) => void) | undefined,
+): readonly string[] {
   if (target.kind === 'component') return target.id === undefined ? [] : [target.id];
-  return target.file === undefined ? [] : [...reach.renderedComponents([target.file], true)];
+  return target.file === undefined
+    ? []
+    : [...reach.renderedComponents([target.file], true, inspect)];
 }
 
-/** Literal dynamic imports and unshadowed CommonJS loads retain roots in local rendering functions. */
+/** The page's literal module loads, including those inside its local rendering functions. */
 function rootsLoaded(
   sourceFile: SourceFile,
   modules: Modules,
   reach: Reach,
+  context: {
+    readonly read: ReadonlySet<string>;
+    readonly inspect: ((file: string) => void) | undefined;
+  },
 ): readonly { readonly root: string; readonly at: Node }[] {
+  const { inspect, read } = context;
   const roots: { readonly root: string; readonly at: Node }[] = [];
   const pending: Node[] = [sourceFile];
+  const skips = browserOnlyIn(sourceFile);
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
-    const specifier = loadedSpecifier(at);
+    if (skips(at)) continue;
+    const specifier = loadedSpecifier(at, read);
     if (specifier !== undefined) {
       const target = modules.targetOf(specifier, sourceFile.fileName);
-      for (const root of loadedComponents(target, reach)) roots.push({ at, root });
+      for (const root of loadedComponents(target, reach, inspect)) roots.push({ at, root });
     }
     at.forEachChild((child) => {
       pending.push(child);

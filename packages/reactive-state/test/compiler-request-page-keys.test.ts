@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Call } from '../src/authority/evaluation.ts';
 import type { Core } from '../src/authority/model.ts';
-import type { Renderer } from '../src/authority/render.ts';
+import type { Renderer } from '../src/authority/renderer.ts';
 import { paramsOfProps, viewParamsOf } from '../src/authority/route-registry.ts';
 import { guardedBy } from '../src/authority/views.ts';
 import { type Compiled, openTypeScript } from '../src/compiler/index.ts';
@@ -188,17 +188,33 @@ describe('request page key readers', () => {
 
 describe('compiled request page keyed roots', () => {
   const { apps, compile } = compilerApplications();
-  async function compilePage(source: string) {
+  async function buildPage(source: string) {
     const app = await application({
       [PAGE]: source,
       'app/boards/[projectId]/middleware.ts': MIDDLEWARE,
     });
     apps.push(app);
-    const compiled = compile(app);
+    return { app, compiled: compile(app) };
+  }
 
-    expect(compiled.refusals).toStrictEqual([]);
+  // The guard cases use the first page with different request parameters.
+  let firstBuild: ReturnType<typeof buildPage> | undefined;
 
-    return { app, compiled, ...registered(compiled, app) };
+  async function compilePage(source: string) {
+    const first = source === CASES[0].source;
+    const cached = first ? firstBuild : undefined;
+    const build = cached ?? buildPage(source);
+    if (first) firstBuild = build;
+    try {
+      const { app, compiled } = await build;
+
+      expect(compiled.refusals).toStrictEqual([]);
+
+      return { app, compiled, ...registered(compiled, app) };
+    } catch (error) {
+      if (firstBuild === build) firstBuild = undefined;
+      throw error;
+    }
   }
 
   it.each(CASES)('$id', async ({ source, blocking }) => {

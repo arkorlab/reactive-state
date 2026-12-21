@@ -100,7 +100,11 @@ describe("the log of a transaction's writes", () => {
 
       await setup.pg.exec("BEGIN; INSERT INTO tasks VALUES ('b', 'two'); ROLLBACK");
 
-      await expect(store.changes(0, 10)).resolves.toStrictEqual(before);
+      // The page as it was, read by a later clock.
+      await expect(store.changes(0, 10)).resolves.toStrictEqual({
+        ...before,
+        now: expect.any(Number),
+      });
       await expect(countsOf(setup)).resolves.toStrictEqual({ entries: '1', marks: '0' });
     },
     TEST_TIMEOUT_MS,

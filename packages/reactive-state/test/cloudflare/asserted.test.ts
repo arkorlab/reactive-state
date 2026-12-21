@@ -1,4 +1,4 @@
-import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
@@ -7,26 +7,20 @@ import { MAX_STREAMS_PER_SESSION } from '../../src/authority/stream-admission.ts
 import type { SessionId } from '../../src/client/contract.ts';
 import { type AuthorityClient, bindingClient } from '../../src/client/index.ts';
 import { type EventReader, readEvents } from '../support/event-stream.ts';
-import { SET_TITLE } from '../support/program.ts';
-import { type AuthorityStub, bindingOf, EDITOR, PROJECT, valueOf } from './helpers.ts';
+import { OPENING_MARK } from '../support/notices.ts';
+import { SET_TITLE } from '../support/todo-app/programs.ts';
+import { type AuthorityStub, bindingOf, EDITOR, opened, PROJECT, valueOf } from './helpers.ts';
 
 /**
  * The authority of an application that signs its users in itself (`sessions: 'asserted'`), as a
  * Durable Object its server reaches over the binding: each call names the session the server
  * asserts, which the object admits while it lasts and its key was not ended, and keeps nothing of.
+ * Of the test application of Drizzle in D1, made anew for each test.
  */
 
-/** An object of its own, by a name no other test's has; its alarm deleted when the test ends. */
-function assertedAuthority(): AuthorityStub {
-  const stub = env.ASSERTED.getByName(
-    `asserted-${crypto.randomUUID()}`,
-  ) as unknown as AuthorityStub;
-  onTestFinished(async () => {
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.storage.deleteAlarm();
-    });
-  });
-  return stub;
+/** An object of its own, of the suite's D1 made anew (`opened`). */
+async function assertedAuthority(): Promise<AuthorityStub> {
+  return opened(env.ASSERTED);
 }
 
 /**
@@ -78,7 +72,7 @@ async function render(stub: AuthorityStub, session: SessionId) {
 
 describe('the application’s own sessions, over the binding', () => {
   it('renders for the user the server asserts, and writes nothing to admit her', async () => {
-    const stub = assertedAuthority();
+    const stub = await assertedAuthority();
     const client = clientOf(stub);
     const before = await stub.stats();
 
@@ -89,7 +83,7 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('admits a session object that holds more than its three fields', async () => {
-    const stub = assertedAuthority();
+    const stub = await assertedAuthority();
     // What else the server's object holds — its sign-in's own bearer — is none of the authority's.
     const held = { ...alice('k1'), bearer: 'the sign-in’s own token' };
 
@@ -99,7 +93,7 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('refuses the demo sign-in', async () => {
-    await expect(clientOf(assertedAuthority()).login('alice')).resolves.toMatchObject({
+    await expect(clientOf(await assertedAuthority()).login('alice')).resolves.toMatchObject({
       code: 'NO_DEMO_SESSIONS',
       ok: false,
       status: 404,
@@ -107,7 +101,7 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('ends every session of a key, and keeps it ended once the object is evicted', async () => {
-    const stub = assertedAuthority();
+    const stub = await assertedAuthority();
     const client = clientOf(stub);
 
     const ended = await client.endSession('k1');
@@ -123,25 +117,28 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('ends an open stream of a key with `revoked` once the key is ended', async () => {
-    const stub = assertedAuthority();
+    const stub = await assertedAuthority();
     const { events } = await followed(stub, alice('k1'));
 
     valueOf(await stub.endSession('k1'));
 
+    // The user's mark, which the stream says as it opens, and no notice after the session ended.
+    await expect(events.next()).resolves.toStrictEqual(OPENING_MARK);
     await expect(events.next()).resolves.toMatchObject({ event: 'revoked' });
     await expect(events.next()).rejects.toThrow('The event stream ended.');
   });
 
   it('renews a stream at its session’s expiry, rendering nothing more', async () => {
-    const stub = await started(assertedAuthority());
+    const stub = await started(await assertedAuthority());
     const { events } = await followed(stub, alice('k1', SHORT_SESSION_MS));
 
+    await expect(events.next()).resolves.toStrictEqual(OPENING_MARK);
     await expect(events.next()).resolves.toStrictEqual({ data: {}, event: 'renew' });
     await expect(events.next()).rejects.toThrow('The event stream ended.');
   });
 
   it('frees a probed stream’s place at expiry while its RPC reader is paused', async () => {
-    const stub = await started(assertedAuthority());
+    const stub = await started(await assertedAuthority());
     const session = alice('k1');
     const { frame } = await render(stub, session);
     const held: ReadableStream<Uint8Array>[] = [];
@@ -183,9 +180,12 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('renews a stream at its session’s expiry while commits keep coming', async () => {
-    const stub = await started(assertedAuthority());
+    const stub = await started(await assertedAuthority());
     const session = alice('k1', SHORT_SESSION_MS);
     const { events, rendered } = await followed(stub, session);
+
+    await expect(events.next()).resolves.toStrictEqual(OPENING_MARK);
+
     const binding = bindingOf(rendered, EDITOR, 'title');
     const writing = new AbortController();
     const writes = (async () => {
@@ -210,7 +210,7 @@ describe('the application’s own sessions, over the binding', () => {
   });
 
   it('refuses a key no session could be asserted under', async () => {
-    await expect(clientOf(assertedAuthority()).endSession('k.1')).resolves.toMatchObject({
+    await expect(clientOf(await assertedAuthority()).endSession('k.1')).resolves.toMatchObject({
       code: 'INVALID_SESSION_KEY',
       ok: false,
       status: 400,

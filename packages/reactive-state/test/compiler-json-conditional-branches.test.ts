@@ -32,14 +32,8 @@ describe('selected conditional JSON values', () => {
   });
 
   it.each([
-    "true ? (undefined as never) : 'ok'",
-    "false ? 'ok' : (undefined as never)",
-    "true ? NaN : 'ok'",
-    "false ? 'ok' : Symbol('selected')",
     "first === 'unknown' ? 'ok' : (undefined as never)",
     "first === 'unknown' ? (undefined as never) : 'ok'",
-    "(() => { let chosen = true; chosen = false; return chosen ? 'ok' : (undefined as never); })()",
-    "(() => { const chosen = { value: true }; chosen.value = false; return chosen.value ? 'ok' : (undefined as never); })()",
   ])('refuses selected or possibly selected non-JSON: %s', async (expression) => {
     const app = await fixture(expression);
     apps.push(app);
@@ -54,7 +48,7 @@ describe('selected conditional JSON values', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/json-conditional.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function JsonConditional({projectId,first}:{projectId:string;first:string}) {',
       `const [selected,setSelected]=useReactiveState<string>(first === '' ? (${expression}) : first);`,

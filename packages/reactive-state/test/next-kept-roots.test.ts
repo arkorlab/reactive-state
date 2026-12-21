@@ -1,10 +1,14 @@
+import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
+
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { redirect } from 'next/navigation';
 import { isValidElement, type ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from 'vitest';
 
 import type { AssertedSession } from '../src/asserted.ts';
-import type { AuthorityClient } from '../src/client/index.ts';
+import type { AuthorityClient, SessionId } from '../src/client/index.ts';
+import { keptBody } from '../src/compiler/emit-kept.ts';
 import type * as Authority from '../src/next/authority.ts';
 import {
   authorityRefusal,
@@ -35,7 +39,8 @@ import { BUILD, frameAt, refusal } from './support/page.ts';
  * for a session the entry read, which reads no cookie, as nothing inside `'use cache: remote'` may;
  * the session its entry asks its private cache for (`keptSessionOf`) — an application's own before
  * its `expires`, none otherwise — and what the entry keeps of it, the cache stood in for by one
- * that keeps what its function answered, whatever the root's status, and renders as it comes; the
+ * that keeps what its function answered, whatever the root's status, and renders as it comes, for
+ * the session it read, the session source read once a render; the
  * tags its entries are kept under, buckets of a digest of the session and of its user; and what
  * expires them — an operation that ran (`revalidateTag` of a window of none, which keeps the
  * browser's prefetched pages), `expireKeptRoots` of the application's own Server Actions
@@ -112,6 +117,7 @@ const FRAME = frameAt(3, {});
 const update = (): Promise<Result<FieldReceipt>> => Promise.reject(new Error('Not called here.'));
 const view = (): Promise<Result<ViewAnswer>> => Promise.reject(new Error('Not called here.'));
 const expire = (): Promise<void> => Promise.resolve();
+const forget = (): Promise<void> => Promise.resolve();
 
 function rendered(): Result<RenderResult> {
   return { ok: true, value: { frame: FRAME, status: 'rendered', tree: null } };
@@ -152,23 +158,31 @@ function standInCache(): Cached {
   };
 }
 
-/** The private function of the kept root's entry, as the compile writes it, of no cache here. */
-async function sessionKept(): Promise<AssertedSession | null> {
-  return keptSessionOf(await requestSession(ROSTER.elements.session));
+/**
+ * The private function of the kept root's entry, as the compile writes it, of no cache here: the
+ * session as the source answered it, and that session where its roots may be kept.
+ */
+async function sessionKept(): Promise<{
+  readonly read: SessionId;
+  readonly session: AssertedSession | null;
+}> {
+  const read = await requestSession(ROSTER.elements.session);
+  return { read, session: keptSessionOf(read) };
 }
 
 /**
  * The entry of the kept root `components/roster`, as the compile writes it: the session its private
  * function answered kept inside `cached`, by the session; the root rendered as it comes where it
- * answered none, which reads the request's session itself.
+ * answered none to keep, for the session that function read, which reads nothing of the request.
+ * `compiledEntry` runs the compile's own text, of no cache.
  */
 async function rosterEntry(
   cached: Cached,
   keep = vi.fn<(session: AssertedSession) => void>(),
 ): Promise<ReactNode> {
-  const session = await sessionKept();
+  const { read, session } = await sessionKept();
   if (session === null) {
-    return renderRoot({ ...ROSTER, expire });
+    return renderRoot({ ...ROSTER, expire, session: read });
   }
   const fill = (): Promise<ReactNode> => {
     keep(session);
@@ -235,6 +249,67 @@ function sourceOf(session: AssertedSession | null): SessionSource {
   return () => session;
 }
 
+/**
+ * The authority's answer to a render of the roster, which needs a reader: the tree for a session
+ * it admits, and none for no session or an assertion whose `expires` is not after its clock, which
+ * it refuses as it resolves the session (`Sessions.resolve`).
+ */
+function answerOf(session: SessionId): Promise<Result<RenderResult>> {
+  const admitted =
+    typeof session === 'string' || (session !== null && session.expires > Date.now());
+  return Promise.resolve(admitted ? rendered() : answeredAs('unauthenticated'));
+}
+
+/** The entry of the kept root `components/roster`, as the compile writes it, and what it read. */
+interface CompiledEntry {
+  /** The entry's default export, of the roster's props. */
+  readonly run: (props: { readonly teamId: string }) => Promise<ReactNode>;
+  /** The build's fence of the user's kept views, which the entry reads where it keeps the root. */
+  readonly keptFence: Mock<(user: string) => Promise<string>>;
+  /** Next.js's `cacheTag`, which the entry tags what it keeps by. */
+  readonly cacheTag: Mock<(...tags: string[]) => void>;
+}
+
+/**
+ * The entry of the kept root `components/roster` as the compile writes it (`keptBody`), its types
+ * stripped and run against what it imports — this suite's `renderRoot`, `requestSession` and
+ * `keptSessionOf`, the request's cookies and the authority stood in for — with `source`, the
+ * application's session source, or, of none, the demo's cookie. Outside Next.js's compiler its
+ * directives are text: each function runs as a plain one, and neither cache keeps anything.
+ */
+function compiledEntry(source: SessionSource | undefined): CompiledEntry {
+  const body = keptBody({
+    asks: 'keptSession',
+    fence: 'keptFence',
+    id: JSON.stringify(ROSTER.component),
+    kept: 'kept',
+    life: { profile: 'status' },
+    name: 'Roster',
+    props: '{ teamId: string }',
+  })
+    .join('\n')
+    .replace('export default ', '');
+  const cacheTag = vi.fn<(...tags: string[]) => void>();
+  const keptFence = vi.fn((user: string) => Promise.resolve(`fence-of-${user}`));
+  // eslint-disable-next-line sonarjs/code-eval -- the compiler emitted this from literal test input.
+  const run = runInNewContext(`${stripTypeScriptTypes(body)}\nRoster;`, {
+    cacheLife: vi.fn(),
+    cacheTag,
+    elements: source === undefined ? ELEMENTS : { ...ELEMENTS, session: source },
+    expire,
+    forget,
+    keptFence,
+    keptRootTag,
+    keptSessionOf,
+    keptUserTag,
+    renderRoot,
+    requestSession,
+    update,
+    view,
+  }) as CompiledEntry['run'];
+  return { cacheTag, keptFence, run };
+}
+
 describe('a root the deployment’s cache keeps', () => {
   beforeEach(() => {
     hoisted.calls.length = 0;
@@ -242,6 +317,10 @@ describe('a root the deployment’s cache keeps', () => {
     hoisted.cookiesRead = 0;
     hoisted.context = 'action';
     hoisted.client = {
+      expireKept: vi.fn((reader: unknown) => {
+        hoisted.calls.push(`expireKept ${JSON.stringify(reader)}`);
+        return Promise.resolve({ ok: true, value: null });
+      }),
       operate: vi.fn(() => Promise.resolve(operated())),
       render: vi.fn(() => Promise.resolve(rendered())),
     };
@@ -329,25 +408,6 @@ describe('a root the deployment’s cache keeps', () => {
   });
 
   describe('renderRoot of a session the entry read', () => {
-    it('asks a cached routed render for a complete response', async () => {
-      const shared = vi.fn(() => {
-        return Promise.resolve({
-          ok: true,
-          value: { kind: 'session', result: { frame: FRAME, status: 'rendered', tree: null } },
-        });
-      });
-      hoisted.client['renderShared'] = shared;
-
-      await renderRoot({ ...ROSTER, prefetchable: true, route: '/roster', session: ALICE });
-
-      expect(shared).toHaveBeenCalledExactlyOnceWith(ALICE, {
-        build: BUILD,
-        props: {},
-        route: '/roster',
-        site: { basePath: '', trailingSlash: false },
-      });
-    });
-
     it('reads no cookie, and asks the authority for that session', async () => {
       const root = await renderRoot({
         component: 'components/roster',
@@ -359,9 +419,12 @@ describe('a root the deployment’s cache keeps', () => {
       });
 
       expect(hoisted.cookiesRead).toBe(0);
+      // A session's render asks to defer what it is not ready with (the entry of a cache, which
+      // keeps its answer whole, passes `prefetchable` and asks for none).
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(ALICE, {
         build: BUILD,
         component: 'components/roster',
+        defer: true,
         props: { teamId: 't1' },
       });
       expect(liveProps(root)).toMatchObject({ frame: FRAME, status: 'rendered' });
@@ -394,6 +457,56 @@ describe('a root the deployment’s cache keeps', () => {
 
       expect(liveProps(await renderRoot({ ...options, expire }))['expire']).toBe(expire);
       expect(liveProps(await renderRoot(options))).not.toHaveProperty('expire');
+    });
+
+    it('hands LiveRoot the forget where it is given one, and none where not', async () => {
+      const options = {
+        component: 'components/roster',
+        elements: ELEMENTS,
+        props: {},
+        session: ALICE,
+        update,
+        view,
+      };
+
+      expect(liveProps(await renderRoot({ ...options, expire, forget }))['forget']).toBe(forget);
+      expect(liveProps(await renderRoot({ ...options, expire }))).not.toHaveProperty('forget');
+    });
+
+    it('asks for the view the authority keeps of a kept root alone, of the application’s own session, with an expiry', async () => {
+      const options = {
+        component: 'components/roster',
+        elements: ELEMENTS,
+        props: {},
+        update,
+        view,
+      };
+      const root = { build: BUILD, component: 'components/roster', props: {} };
+
+      await renderRoot({ ...options, expire, prefetchable: true, session: ALICE });
+      // The fence the kept root's entry read of the deployment's cache, sent with the ask.
+      await renderRoot({
+        ...options,
+        expire,
+        fence: 'fence-one',
+        prefetchable: true,
+        session: ALICE,
+      });
+      await renderRoot({ ...options, prefetchable: true, session: ALICE });
+      await renderRoot({ ...options, expire, session: ALICE });
+      await renderRoot({ ...options, expire, prefetchable: true, session: 'demo-session' });
+      await renderRoot({ ...options, expire, prefetchable: true, session: null });
+
+      const calls = (hoisted.client['render']?.mock.calls ?? []) as readonly (readonly unknown[])[];
+
+      expect(calls.map((call) => call[1])).toStrictEqual([
+        { ...root, kept: true },
+        { ...root, kept: { fence: 'fence-one' } },
+        root,
+        { ...root, defer: true },
+        root,
+        root,
+      ]);
     });
 
     it('reads the cookie first where it is given no session, as before', async () => {
@@ -441,9 +554,11 @@ describe('a root the deployment’s cache keeps', () => {
       const second = await rosterEntry(cached);
 
       expect(second).toBe(first);
+      // Of the view the authority keeps for her, where nothing it read has changed.
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(ALICE, {
         build: BUILD,
         component: 'components/roster',
+        kept: true,
         props: {},
       });
       expect(liveProps(first)).toMatchObject({
@@ -522,6 +637,90 @@ describe('a root the deployment’s cache keeps', () => {
     });
   });
 
+  describe('the entry as the compile writes it, which reads the session once a render', () => {
+    const asked = { build: BUILD, component: ROSTER.component, props: { teamId: 't1' } };
+
+    beforeEach(() => {
+      hoisted.client = { ...hoisted.client, render: vi.fn(answerOf) };
+    });
+
+    it('reads a request of no session once, and renders the root for none', async () => {
+      const source = vi.fn(sourceOf(null));
+      const entry = compiledEntry(source);
+
+      const root = await entry.run({ teamId: 't1' });
+
+      // Once, inside its private function: never again outside any cache, where a source that
+      // reads the clock would have Next.js abort a runtime prefetch.
+      expect(source).toHaveBeenCalledExactlyOnceWith();
+      expect(hoisted.cookiesRead).toBe(1);
+      expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(null, asked);
+      expect(liveProps(root)).toMatchObject({ session: '', status: 'unauthenticated' });
+      expect(liveProps(root)).not.toHaveProperty('prefetchable');
+      expect(entry.keptFence).not.toHaveBeenCalled();
+    });
+
+    it('reads an assertion past its expires once, and hands it to the authority, which refuses it', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(ALICE.expires);
+      // The session source answers the same assertion past its end, as one may.
+      const source = vi.fn(sourceOf(ALICE));
+      const entry = compiledEntry(source);
+
+      const root = await entry.run({ teamId: 't1' });
+
+      expect(source).toHaveBeenCalledExactlyOnceWith();
+      expect(hoisted.cookiesRead).toBe(1);
+      // The assertion itself, never none in its place: the authority is the one that refuses it.
+      expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(ALICE, {
+        ...asked,
+        defer: true,
+      });
+      expect(liveProps(root)).toMatchObject({ status: 'unauthenticated' });
+      expect(liveProps(root)['session']).toMatch(/^[\da-f]{24}$/u);
+      expect(liveProps(root)).not.toHaveProperty('prefetchable');
+      expect(entry.keptFence).not.toHaveBeenCalled();
+      expect(entry.cacheTag).not.toHaveBeenCalled();
+    });
+
+    it('reads the demo’s cookie once, and renders its session as it comes', async () => {
+      // No build of `--prefetch-cache remote` reads the demo's sessions (`prefetchCacheOf`): the
+      // entry hands on what it read, of whatever kind.
+      hoisted.cookie = 'demo-session';
+      const entry = compiledEntry(undefined);
+
+      const root = await entry.run({ teamId: 't1' });
+
+      expect(hoisted.cookiesRead).toBe(1);
+      expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('demo-session', {
+        ...asked,
+        defer: true,
+      });
+      expect(liveProps(root)).toMatchObject({ status: 'rendered' });
+      expect(entry.keptFence).not.toHaveBeenCalled();
+    });
+
+    it('pin: reads a live assertion once, and keeps its root by it', async () => {
+      const source = vi.fn(sourceOf(ALICE));
+      const entry = compiledEntry(source);
+
+      const root = await entry.run({ teamId: 't1' });
+
+      expect(source).toHaveBeenCalledExactlyOnceWith();
+      expect(hoisted.cookiesRead).toBe(1);
+      expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(ALICE, {
+        ...asked,
+        kept: { fence: 'fence-of-alice' },
+      });
+      expect(entry.keptFence).toHaveBeenCalledExactlyOnceWith(ALICE.user);
+      expect(entry.cacheTag).toHaveBeenCalledExactlyOnceWith(
+        await keptRootTag(ALICE),
+        await keptUserTag(ALICE.user),
+      );
+      expect(liveProps(root)).toMatchObject({ prefetchable: true, status: 'rendered' });
+    });
+  });
+
   describe('operate, of a build that keeps its roots', () => {
     it('expires the session’s kept roots at once before the route renders again', async () => {
       const answer = await operate('actions/team', 'leave', [], {
@@ -533,6 +732,8 @@ describe('a root the deployment’s cache keeps', () => {
       expect(answer).toBe('done');
       // A window of none, and never `updateTag`, whose tag would let go of every prefetched page;
       // and in this order: the `refresh()` after it is what has the answer say the dynamic alone.
+      // The session's bucket alone: the user's tag stays, and with it the fence of the user's kept
+      // views, so that a kept root the commit marked nothing of is answered after it.
       expect(hoisted.calls).toStrictEqual([
         `revalidateTag ${await keptRootTag(ALICE)} {"expire":0}`,
         'refresh',
@@ -671,10 +872,84 @@ describe('a root the deployment’s cache keeps', () => {
   });
 
   describe('expireKeptRoots', () => {
-    it('expires the kept roots of the request’s session, the prefetched pages with them', async () => {
+    it('expires the kept roots of the request’s session, the prefetched pages with them, once the authority expired its views', async () => {
+      await expireKeptRoots(sourceOf(ALICE));
+
+      // Told: the user's views are dirty, and the user's tag — the fence's — stays.
+      expect(hoisted.calls).toStrictEqual([
+        `expireKept ${JSON.stringify({ session: ALICE })}`,
+        `updateTag ${await keptRootTag(ALICE)}`,
+      ]);
+    });
+
+    it('asks the authority again where it fails for a while, and expires the tag once it is told', async () => {
+      hoisted.client['expireKept']
+        ?.mockRejectedValueOnce(new Error('The binding broke.'))
+        .mockResolvedValueOnce(refusal(503, 'AUTHORITY_UNAVAILABLE', 'Not there.'));
+
+      await expireKeptRoots(sourceOf(ALICE));
+
+      expect(hoisted.calls).toStrictEqual([
+        `expireKept ${JSON.stringify({ session: ALICE })}`,
+        `updateTag ${await keptRootTag(ALICE)}`,
+      ]);
+      expect(hoisted.client['expireKept']).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects where the authority cannot be told in its tries, the kept roots and the user’s tag expired all the same', async () => {
+      hoisted.client['expireKept']?.mockResolvedValue(
+        refusal(503, 'AUTHORITY_UNAVAILABLE', 'Not there.'),
+      );
+
+      await expect(expireKeptRoots(sourceOf(ALICE))).rejects.toThrow(
+        'are answered no more once it serves the expiry',
+      );
+      // The user's tag too: the fence of the user's kept views is made anew for every session.
+      expect(hoisted.calls).toStrictEqual([
+        `updateTag ${await keptRootTag(ALICE)}`,
+        `updateTag ${await keptUserTag(ALICE.user)}`,
+      ]);
+      expect(hoisted.client['expireKept']).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects at once where the authority refuses the reader, the kept roots and the user’s tag expired all the same', async () => {
+      hoisted.client['expireKept']?.mockResolvedValue(
+        refusal(400, 'INVALID_READER', 'Name the reader.'),
+      );
+
+      await expect(expireKeptRoots(sourceOf(ALICE))).rejects.toThrow('(INVALID_READER)');
+      expect(hoisted.calls).toStrictEqual([
+        `updateTag ${await keptRootTag(ALICE)}`,
+        `updateTag ${await keptUserTag(ALICE.user)}`,
+      ]);
+      expect(hoisted.client['expireKept']).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects of a client of no such call, the kept roots and the user’s tag expired all the same', async () => {
+      delete hoisted.client['expireKept'];
+
+      await expect(expireKeptRoots(sourceOf(ALICE))).rejects.toThrow('could not be told');
+      expect(hoisted.calls).toStrictEqual([
+        `updateTag ${await keptRootTag(ALICE)}`,
+        `updateTag ${await keptUserTag(ALICE.user)}`,
+      ]);
+    });
+
+    it.each([
+      ['no authority configured', refusal(503, 'AUTHORITY_NOT_CONFIGURED', 'None is bound.')],
+      ['an authority of an older build', refusal(404, 'NOT_FOUND', 'Not found.')],
+    ])('goes on quietly of %s, which keeps no views', async (_what, answer) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(noop);
+      onTestFinished(() => {
+        errors.mockRestore();
+      });
+      hoisted.client['expireKept']?.mockResolvedValue(answer);
+
       await expireKeptRoots(sourceOf(ALICE));
 
       expect(hoisted.calls).toStrictEqual([`updateTag ${await keptRootTag(ALICE)}`]);
+      expect(hoisted.client['expireKept']).toHaveBeenCalledTimes(1);
+      expect(errors).not.toHaveBeenCalled();
     });
 
     it('does nothing for a request of no session', async () => {
@@ -699,12 +974,25 @@ describe('a root the deployment’s cache keeps', () => {
   });
 
   describe('expireKeptRootsOfUser', () => {
-    it('expires at once what every session of the user keeps, by the user’s tag', async () => {
+    it('expires at once what every session of the user keeps, by the user’s tag, once the authority expired its views', async () => {
       await expireKeptRootsOfUser(ALICE.user);
 
       expect(hoisted.calls).toStrictEqual([
+        `expireKept ${JSON.stringify({ user: ALICE.user })}`,
         `revalidateTag ${await keptUserTag(ALICE.user)} {"expire":0}`,
       ]);
+    });
+
+    it('rejects where the authority cannot be told in its tries, the user’s tag expired all the same', async () => {
+      hoisted.client['expireKept']?.mockRejectedValue(new Error('The binding broke.'));
+
+      await expect(expireKeptRootsOfUser(ALICE.user)).rejects.toThrow(
+        'are answered no more once it serves the expiry',
+      );
+      expect(hoisted.calls).toStrictEqual([
+        `revalidateTag ${await keptUserTag(ALICE.user)} {"expire":0}`,
+      ]);
+      expect(hoisted.client['expireKept']).toHaveBeenCalledTimes(3);
     });
 
     it('expires them from a route handler too, where updateTag throws', async () => {
@@ -713,6 +1001,7 @@ describe('a root the deployment’s cache keeps', () => {
       await expireKeptRootsOfUser(ALICE.user);
 
       expect(hoisted.calls).toStrictEqual([
+        `expireKept ${JSON.stringify({ user: ALICE.user })}`,
         `revalidateTag ${await keptUserTag(ALICE.user)} {"expire":0}`,
       ]);
     });
@@ -724,6 +1013,7 @@ describe('a root the deployment’s cache keeps', () => {
 
       expect(hoisted.cookiesRead).toBe(0);
       expect(hoisted.calls).toStrictEqual([
+        `expireKept ${JSON.stringify({ user: 'bob' })}`,
         `revalidateTag ${await keptUserTag('bob')} {"expire":0}`,
       ]);
     });

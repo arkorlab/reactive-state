@@ -6,6 +6,7 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { PROTOCOL_VERSION } from '../src/program.ts';
 import {
   isPlainRoute,
   type MiddlewareRegistration,
@@ -14,12 +15,13 @@ import {
 } from '../src/routing.ts';
 import type { RouteMiddleware } from '../src/server/index.ts';
 import {
-  application,
   type Application,
+  application,
   compiledApp,
   node,
   output,
   removed,
+  variantApplication,
   variantSource,
 } from './fixtures/application.ts';
 
@@ -153,7 +155,7 @@ const BOARDS_GUARD = file(
   "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
   "import { requirePublishedProject } from '@/publication';",
   '',
-  'export const protocolVersion = 6;',
+  `export const protocolVersion = ${String(PROTOCOL_VERSION)};`,
   'export const buildId = "b_BUILD";',
   'export const id = "boards/[projectId]";',
   '',
@@ -182,10 +184,54 @@ const ROOT_ENVELOPE = file(
   '}',
 );
 
+/** The middleware of input M, as the manifest registers them, outermost first. */
+const M_MIDDLEWARE: readonly MiddlewareRegistration[] = [
+  { envelope: true, guard: false, id: '', identity: false },
+  { envelope: true, guard: true, id: 'boards/[projectId]', identity: false },
+  { envelope: true, guard: true, id: 'projects/[projectId]/publication', identity: true },
+];
+
+/** The parts the compile writes of input M's middleware, by their path in the output directory. */
+const M_PARTS = [
+  'middleware/app.envelope.ts',
+  'middleware/app/boards/[projectId].envelope.ts',
+  'middleware/app/boards/[projectId].guard.mts',
+  'middleware/app/projects/[projectId]/publication.envelope.ts',
+  'middleware/app/projects/[projectId]/publication.guard.mts',
+] as const;
+
+/** The host's registry of input M's envelopes (`routes.ts`), by id. */
+const M_ENVELOPES = [
+  'export const envelopes: Readonly<Record<string, MiddlewareEnvelope>> = {',
+  '  "": envelope$app,',
+  '  "boards/[projectId]": envelope$app$boards$_projectId_,',
+  '  "projects/[projectId]/publication": envelope$app$projects$_projectId_$publication,',
+  '};',
+].join('\n');
+
+/**
+ * The authority's registry of input M's middleware (`authority.mts`): a guard's by its program, and
+ * one with none by `null`.
+ */
+const M_GUARDS = [
+  'export const middleware: Readonly<Record<string, MiddlewareProgram | null>> = {',
+  '  "": null,',
+  '  "boards/[projectId]": guard$app$boards$_projectId_,',
+  '  "projects/[projectId]/publication": guard$app$projects$_projectId_$publication,',
+  '};',
+].join('\n');
+
 describe('the compile of Project Todo v4’s route middleware (M)', () => {
   let api: API;
   let app: Application;
   let compiled: Compiled;
+  /**
+   * The variant of input M laid whole over the fixture's application (`app` lays its files
+   * `M_FILES` alone), compiled: what the type check reads, and what the Node authority loads
+   *.
+   */
+  let d1App: Application;
+  let d1Compiled: Compiled;
   const read = (name: string): string =>
     output(compiled, app, name).replaceAll(compiled.buildId, 'b_BUILD');
 
@@ -193,30 +239,33 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
     api = openTypeScript();
     app = await application(await variantFiles('v4-middleware', M_FILES));
     compiled = compiledApp(app, api);
+    d1App = await variantApplication(['v4-middleware']);
+    d1Compiled = compiledApp(d1App, api);
   });
 
   afterAll(async () => {
     api[Symbol.dispose]();
     await removed(app);
+    await removed(d1App);
   });
 
   it('finds each middleware of the app directory, and each route’s chain of them, outermost first', () => {
     const manifest = manifestOf(compiled, app);
 
     expect(compiled.refusals).toStrictEqual([]);
-    expect(manifest.middleware).toStrictEqual([
-      { envelope: true, guard: false, id: '', identity: false },
-      { envelope: true, guard: true, id: 'boards/[projectId]', identity: false },
-      { envelope: true, guard: true, id: 'projects/[projectId]/publication', identity: true },
-    ]);
+    expect(manifest.middleware).toStrictEqual(M_MIDDLEWARE);
     expect(manifest.routes.map(({ middleware, route }) => ({ middleware, route }))).toStrictEqual([
       { middleware: [''], route: '/' },
+      { middleware: [''], route: '/api/fixture/shared-child-counts' },
       { middleware: ['', 'boards/[projectId]'], route: '/boards/[projectId]' },
+      { middleware: [''], route: '/delivery-lab' },
+      { middleware: [''], route: '/hubs/[projectId]' },
       { middleware: [''], route: '/projects/[projectId]' },
       {
         middleware: ['', 'projects/[projectId]/publication'],
         route: '/projects/[projectId]/publication',
       },
+      { middleware: [''], route: '/teams/[projectId]/hub' },
     ]);
     // The home page renders no reactive root: it is delivered through the app's middleware all
     // the same, which has no guard to ask of it.
@@ -237,7 +286,9 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
   });
 
   it('shares the board, whose guard reads no identity, and not the settings, whose guard does', () => {
-    const [board, , settings] = reactiveOf(manifestOf(compiled, app));
+    const routes = reactiveOf(manifestOf(compiled, app));
+    const board = routes.find((each) => each.route === '/boards/[projectId]');
+    const settings = routes.find((each) => each.route === '/projects/[projectId]/publication');
 
     expect(board).toMatchObject({ root: 'components/public-board', shared: true });
     expect(settings).toMatchObject({
@@ -288,41 +339,38 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
     expect(routes).toContain(
       "import * as envelope$app$boards$_projectId_ from './middleware/app/boards/[projectId].envelope';",
     );
-    expect(routes).toContain(
-      [
-        'export const envelopes: Readonly<Record<string, MiddlewareEnvelope>> = {',
-        '  "": envelope$app,',
-        '  "boards/[projectId]": envelope$app$boards$_projectId_,',
-        '  "projects/[projectId]/publication": envelope$app$projects$_projectId_$publication,',
-        '};',
-      ].join('\n'),
-    );
+    expect(routes).toContain(M_ENVELOPES);
     expect(registry).toContain(
       "import * as guard$app$boards$_projectId_ from './middleware/app/boards/[projectId].guard.mts';",
     );
     // Every middleware, a guard's by its program, and one with none by `null`: none a route names
     // is one the authority was told nothing of.
-    expect(registry).toContain(
-      [
-        'export const middleware: Readonly<Record<string, MiddlewareProgram | null>> = {',
-        '  "": null,',
-        '  "boards/[projectId]": guard$app$boards$_projectId_,',
-        '  "projects/[projectId]/publication": guard$app$projects$_projectId_$publication,',
-        '};',
-      ].join('\n'),
-    );
+    expect(registry).toContain(M_GUARDS);
   });
 
   it('writes what the application’s type check accepts: guards, envelopes and both registries', () => {
-    writeOutputs(compiled.outputs, app.out);
+    const d1Read = (name: string): string =>
+      output(d1Compiled, d1App, name).replaceAll(d1Compiled.buildId, 'b_BUILD');
+    const written = M_PARTS.filter((part) => d1Compiled.outputs.has(path.join(d1App.out, part)));
+    writeOutputs(d1Compiled.outputs, d1App.out);
 
-    expect(diagnosticsOfOutputs(app)).toStrictEqual([]);
+    // What it type-checks is what the compile writes of input M over the D1 fixture: each part, and
+    // both registries naming them, which the check finds imported or refuses.
+    expect(d1Compiled.refusals).toStrictEqual([]);
+    expect(manifestOf(d1Compiled, d1App).middleware).toStrictEqual(M_MIDDLEWARE);
+    expect(written).toStrictEqual(M_PARTS);
+    expect(d1Read('middleware/app/boards/[projectId].guard.mts')).toBe(BOARDS_GUARD);
+    expect(d1Read('routes.ts')).toContain(M_ENVELOPES);
+    expect(d1Read('authority.mts')).toContain(M_GUARDS);
+    expect(diagnosticsOfOutputs(d1App)).toStrictEqual([]);
   });
 
   it('writes guard programs the Node authority loads, each running the application’s own code', () => {
-    writeOutputs(compiled.outputs, app.out);
+    // Over the D1 fixture: the publication's guard reads the session first, which the
+    // application's own `requireUser` refuses outside an evaluation.
+    writeOutputs(d1Compiled.outputs, d1App.out);
     const loaded = inAuthority(
-      app,
+      d1App,
       `{
         programs: Object.fromEntries(Object.entries(registry.middleware).map(([id, program]) => [id, program && {
           build: program.buildId === registry.buildId,
@@ -330,7 +378,7 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
           id: program.id,
           protocolVersion: program.protocolVersion,
         }])),
-        refused: await registry.middleware['boards/[projectId]'].guard({ params: { projectId: 'p1' } }).then(
+        refused: await registry.middleware['projects/[projectId]/publication'].guard({ params: { projectId: 'p1' } }).then(
           () => 'went on',
           (error) => error.message,
         ),
@@ -343,16 +391,16 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
         build: true,
         guard: 'function',
         id: 'boards/[projectId]',
-        protocolVersion: 6,
+        protocolVersion: PROTOCOL_VERSION,
       },
       'projects/[projectId]/publication': {
         build: true,
         guard: 'function',
         id: 'projects/[projectId]/publication',
-        protocolVersion: 6,
+        protocolVersion: PROTOCOL_VERSION,
       },
     });
-    expect(loaded.refused).toContain('is read in the authority alone');
+    expect(loaded.refused).toContain('requireUser is read in the authority alone');
   });
 
   it('writes envelopes the host runs: a request id of its own for each request, set after `next`', () => {
@@ -411,11 +459,27 @@ describe('the compile of Project Todo v4’s mixed authorization (X)', () => {
       reactiveOf(manifest).map(({ middleware, route, shared }) => ({ middleware, route, shared })),
     ).toStrictEqual([
       { middleware: [''], route: '/boards/[projectId]', shared: true },
+      { middleware: [''], route: '/hubs/[projectId]', shared: false },
       { middleware: ['', 'projects'], route: '/projects/[projectId]', shared: false },
       { middleware: ['', 'projects'], route: '/projects/[projectId]/publication', shared: false },
+      { middleware: [''], route: '/teams/[projectId]/hub', shared: false },
     ]);
     expect(manifest.routes.filter((route) => isPlainRoute(route))).toStrictEqual([
       { file: 'page.tsx', middleware: [''], params: [], plain: 'page', route: '/' },
+      {
+        file: 'api/fixture/shared-child-counts/route.ts',
+        middleware: [''],
+        params: [],
+        plain: 'handler',
+        route: '/api/fixture/shared-child-counts',
+      },
+      {
+        file: 'delivery-lab/page.tsx',
+        middleware: [''],
+        params: [],
+        plain: 'page',
+        route: '/delivery-lab',
+      },
     ]);
   });
 
@@ -433,7 +497,7 @@ describe('the compile of Project Todo v4’s mixed authorization (X)', () => {
       shared: false,
     });
     expect(output(compiled, app, 'components/project.root.tsx')).toContain(
-      'route: "/projects/[projectId]", update, view });',
+      'route: "/projects/[projectId]", sharedRoute: false, update, view });',
     );
   });
 
@@ -547,8 +611,20 @@ describe('the compile of what a route middleware computes before `next`, and of 
     '}) satisfies RouteMiddleware<{ projectId: string }>;',
   );
 
+  let languages: ReturnType<typeof compiledWith> | undefined;
+
+  async function languagesFixture(): ReturnType<typeof compiledWith> {
+    languages ??= compiledWith(LANGUAGES);
+    try {
+      return await languages;
+    } catch (error) {
+      languages = undefined;
+      throw error;
+    }
+  }
+
   it('writes a constant of the params alone into each part that reads it, and the request into the envelope alone', async () => {
-    const { app, compiled } = await compiledWith(LANGUAGES);
+    const { app, compiled } = await languagesFixture();
     const read = (name: string): string =>
       output(compiled, app, name).replaceAll(compiled.buildId, 'b_BUILD');
 
@@ -647,22 +723,298 @@ describe('the compile of what a route middleware computes before `next`, and of 
     expect(envelope).toContain(declared);
   });
 
+  /** A middleware of `context` whose guard and header each read `read`, a constant `declared` gives. */
+  function awaitedMiddleware(declared: string, context: string, read = 'projectId'): string {
+    return file(
+      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+      '',
+      `export default (async (${context}, next) => {`,
+      `  ${declared}`,
+      `  if (${read} !== 'p1') return new Response('No', { status: 403 });`,
+      '  const response = await next();',
+      `  response.headers.set('X-Board', ${read});`,
+      '  return response;',
+      '}) satisfies RouteMiddleware<{ projectId: string }>;',
+    );
+  }
+
+  /** What the guard of `app` answers of each route's `projectId` asked, as the authority runs it. */
+  function guarded(app: Application): unknown {
+    return inAuthority(
+      app,
+      "await Promise.all(['p1', 'other'].map((projectId) => registry.middleware['boards/[projectId]'].guard({ params: { projectId } })))",
+    );
+  }
+
+  it.each([
+    ['const { projectId } = await params;', '{ params }'],
+    ['const projectId = (await params).projectId;', '{ params }'],
+    ["const projectId = (await params)['projectId'];", '{ params }'],
+    ['const { projectId } = await context.params;', 'context'],
+    ['const projectId = (await context.params).projectId;', 'context'],
+  ])(
+    'writes a constant of the params awaited into both parts that read it, as of the params: `%s`',
+    async (declared, context) => {
+      const { app, compiled } = await compiledWith(awaitedMiddleware(declared, context));
+      writeOutputs(compiled.outputs, app.out);
+      const plain = await compiledWith(
+        awaitedMiddleware('const { projectId } = params;', '{ params }'),
+      );
+      writeOutputs(plain.compiled.outputs, plain.app.out);
+      const guard = output(compiled, app, 'middleware/app/boards/[projectId].guard.mts');
+      const envelope = output(compiled, app, 'middleware/app/boards/[projectId].envelope.ts');
+
+      expect(compiled.refusals).toStrictEqual([]);
+      expect(guard).toContain(declared);
+      expect(envelope).toContain(declared);
+      expect(guarded(app)).toStrictEqual(guarded(plain.app));
+      expect(diagnosticsOfOutputs(app)).toStrictEqual([]);
+    },
+  );
+
+  it.each([
+    ['const all = await params;', 'all.projectId'],
+    ['const projectId = await params.projectId;', 'projectId'],
+    ['const projectId = await Promise.resolve(params.projectId);', 'projectId'],
+  ])(
+    'refuses a constant of what else is awaited, which each part would compute: `%s`',
+    async (declared, read) => {
+      const { compiled } = await compiledWith(awaitedMiddleware(declared, '{ params }', read));
+
+      expect(compiled.refusals.map((refusal) => refusal.reason)).toStrictEqual([
+        expect.stringContaining('would be computed by each of them'),
+      ]);
+    },
+  );
+
+  /**
+   * What the middleware of `text` answers of the project `p1` and a header `x` of `evil`, in a Node of
+   * its own: its header, and each id its guard checks. `run` runs it: the source as it is written, or
+   * the parts a compile split it into.
+   */
+  function ran(app: Application, text: readonly string[], run: readonly string[]): unknown {
+    const load = String.raw`const load = async (source) => import('data:text/javascript;base64,' + Buffer.from('const checked = []; const requirePublishedProject = async (id) => { checked.push(id); };\n' + stripTypeScriptTypes(source.replace(/^import .*;\n/gmu, ''), { mode: 'strip' }) + '\nexport { checked };').toString('base64'));`;
+    const answered = node(
+      [
+        "import { stripTypeScriptTypes } from 'node:module';",
+        load,
+        `const loaded = await Promise.all(${JSON.stringify(text)}.map(load));`,
+        "const request = new Request('https://fixture.test', { headers: { x: 'evil' } });",
+        "const context = () => ({ params: { projectId: 'p1' }, request });",
+        ...run,
+        "process.stdout.write(JSON.stringify({ checked: loaded[0].checked, header: response.headers.get('X-Board') }));",
+      ].join('\n'),
+      app.root,
+    );
+    if (answered.status !== 0) {
+      throw new Error(answered.stderr);
+    }
+    return JSON.parse(answered.stdout);
+  }
+
+  /** What a middleware of `before` and a header of `header` answers, as its source and as it is split. */
+  async function answeredBy(before: string, header: string): Promise<unknown> {
+    const text = file(
+      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+      "import { requirePublishedProject } from '@/publication';",
+      '',
+      'export default (async ({ params, request }, next) => {',
+      `  ${before}`,
+      '  const response = await next();',
+      `  response.headers.set('X-Board', ${header});`,
+      '  return response;',
+      '}) satisfies RouteMiddleware<{ projectId: string }>;',
+    );
+    const { app, compiled } = await compiledWith(text);
+    const parts = 'middleware/app/boards/[projectId]';
+    const refused = compiled.refusals.map((refusal) => refusal.reason);
+    return {
+      refused,
+      source: ran(
+        app,
+        [text],
+        ['const response = await loaded[0].default(context(), async () => new Response());'],
+      ),
+      split:
+        refused.length === 0
+          ? ran(
+              app,
+              [`${parts}.guard.mts`, `${parts}.envelope.ts`].map((part) =>
+                output(compiled, app, part),
+              ),
+              [
+                'await loaded[0].guard(context());',
+                'const locals = await loaded[1].before?.(context());',
+                'const response = new Response();',
+                'await loaded[1].after(locals, response);',
+              ],
+            )
+          : undefined,
+    };
+  }
+
+  it.each([
+    ['const { projectId } = await params; await requirePublishedProject(projectId);', 'projectId'],
+    [
+      'const { projectId: [first, second] } = await params; await requirePublishedProject(String(first));',
+      'String(second)',
+    ],
+    [
+      'const { projectId: { length } } = await params; await requirePublishedProject(String(length));',
+      'String(length)',
+    ],
+    [
+      'const { projectId } = await params; const [first, second = first] = projectId; await requirePublishedProject(String(first));',
+      'String(first) + String(second)',
+    ],
+  ])('answers as its source, taken: `%s`', async (before, header) => {
+    const answered = (await answeredBy(before, header)) as { readonly source: unknown };
+
+    expect(answered).toStrictEqual({
+      refused: [],
+      source: answered.source,
+      split: answered.source,
+    });
+  });
+
+  /** What is refused of a constant whose pattern makes a list or an object, which both parts would hold. */
+  const ofPattern: unknown = expect.stringContaining(
+    'or one its pattern makes: each part holds a copy',
+  );
+
+  it.each([
+    {
+      before:
+        'const { projectId, ...rest } = await params; await requirePublishedProject(projectId);',
+      checked: ['p1'],
+      header: 'projectId',
+      read: 'p1',
+    },
+    {
+      before:
+        "const { projectId: [first, ...tail] } = await params; tail[0] = 'X'; await requirePublishedProject(String(first));",
+      checked: ['p'],
+      header: "String(first) + tail.join('')",
+      read: 'pX',
+    },
+    {
+      before:
+        "const { projectId } = await params; const [first, ...tail] = projectId; tail[0] = 'X'; await requirePublishedProject(String(first));",
+      checked: ['p'],
+      header: "String(first) + tail.join('')",
+      read: 'pX',
+    },
+    {
+      before:
+        "const [first, ...tail] = (await params).projectId; tail[0] = 'X'; await requirePublishedProject(String(first));",
+      checked: ['p'],
+      header: "String(first) + tail.join('')",
+      read: 'pX',
+    },
+    {
+      before:
+        "const { projectId: [first, ...tail] } = await params; const count = tail.push(request.headers.get('x') ?? '?'); await requirePublishedProject(String(first) + tail.join(''));",
+      checked: ['p1evil'],
+      header: "String(count) + tail.join('')",
+      read: '21evil',
+    },
+    {
+      before:
+        "const { projectId: { ...held } } = await params; (held as Record<string, string>)['0'] = 'X'; await requirePublishedProject('p');",
+      checked: ['p'],
+      header: "Object.values(held).join('')",
+      read: 'X1',
+    },
+  ])(
+    'refuses what a rest makes of a param awaited, which each part would hold its own of: `$before`',
+    async ({ before, checked, header, read }) => {
+      await expect(answeredBy(before, header)).resolves.toStrictEqual({
+        refused: [ofPattern],
+        source: { checked, header: read },
+        split: undefined,
+      });
+    },
+  );
+
+  // The host runs its constants ahead of the guard, which is handed params of its own: taken, the
+  // guard would check `p1`.
+  it.each([
+    [
+      "const tag = ((await params as { projectId: string }).projectId = request.headers.get('x') ?? 'none'); const { projectId } = await params; await requirePublishedProject(projectId);",
+      'tag + projectId',
+    ],
+    [
+      "const tag = ((await params as { projectId: string }).projectId = request.headers.get('x') ?? 'none'); await requirePublishedProject(params.projectId);",
+      'tag + params.projectId',
+    ],
+  ])('refuses the host’s write of the params past an `await`: `%s`', async (before, header) => {
+    await expect(answeredBy(before, header)).resolves.toStrictEqual({
+      refused: [expect.stringContaining('is read otherwise than a member at a time')],
+      source: { checked: ['evil'], header: 'evilevil' },
+      split: undefined,
+    });
+  });
+
   it('writes what the application’s type check accepts of the parts it split', async () => {
-    const { app, compiled } = await compiledWith(LANGUAGES);
+    const { app, compiled } = await languagesFixture();
     writeOutputs(compiled.outputs, app.out);
 
     expect(diagnosticsOfOutputs(app)).toStrictEqual([]);
+  });
+
+  it('takes a rest of a list’s pattern that the guard alone reads and writes, where the host reads beside it', async () => {
+    const pattern = '{ params: { projectId: [first, ...tail] } }';
+    const { app, compiled } = await compiledWith(
+      file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        '',
+        `export default (async (${pattern}, next) => {`,
+        "  tail[0] = 'x';",
+        "  if (tail.join('') !== 'x') return new Response(tail.join(''), { status: 403 });",
+        '  const response = await next();',
+        "  response.headers.set('X-Board', String(first));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    );
+
+    expect(compiled.refusals).toStrictEqual([]);
+
+    writeOutputs(compiled.outputs, app.out);
+    const answered = inAuthority(
+      app,
+      "await Promise.all(['p1', 'other'].map((projectId) => registry.middleware['boards/[projectId]'].guard({ params: { projectId } })))",
+    );
+    const [passed, refused] = (await natively(app, ['p1', 'other'])) as readonly {
+      readonly body: string;
+      readonly headers: Readonly<Record<string, string>>;
+      readonly status: number;
+    }[];
+
+    expect(passed).toStrictEqual({ body: '', headers: { 'x-board': 'p' }, status: 200 });
+    expect(answered).toStrictEqual([
+      null,
+      { ...refused, headers: Object.entries(refused?.headers ?? {}) },
+    ]);
+    expect(output(compiled, app, 'middleware/app/boards/[projectId].envelope.ts')).toContain(
+      'first',
+    );
   });
 
   it('answers a guard’s own response as a descriptor the host makes the response of', async () => {
     const { app, compiled } = await compiledWith(
       file(
         "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { db } from '@/db';",
+        "import { eq } from 'drizzle-orm';",
+        "import { orm } from '@/db';",
+        "import { projects } from '@/schema';",
         '',
         'export default (async ({ params }, next) => {',
-        '  const project = await db.projects.get(params.projectId);',
-        '  if (project === null) {',
+        '  const [project] = await orm',
+        '    .select({ published: projects.published })',
+        '    .from(projects)',
+        '    .where(eq(projects.id, params.projectId));',
+        '  if (project === undefined) {',
         "    return new Response('No such board', { status: 404, headers: { 'content-type': 'text/plain', Vary: 'Cookie' } });",
         '  }',
         '  if (!project.published) return new Response(null, { status: 403 });',
@@ -984,10 +1336,12 @@ describe('the compile of what a route middleware computes before `next`, and of 
     const { app, compiled } = await compiledWith(
       file(
         "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { db } from '@/db';",
+        "import { eq } from 'drizzle-orm';",
+        "import { orm } from '@/db';",
+        "import { projects } from '@/schema';",
         '',
         "export default (async ({ params: { projectId, tenant = projectId + '-default', nonce = crypto.randomUUID() } }, next) => {",
-        '  await db.projects.get(projectId + tenant);',
+        '  await orm.select().from(projects).where(eq(projects.id, projectId + tenant));',
         '  const response = await next();',
         "  response.headers.set('X-Tenant', tenant + nonce);",
         '  return response;',
@@ -1005,11 +1359,13 @@ describe('the compile of what a route middleware computes before `next`, and of 
     const { app, compiled } = await compiledWith(
       file(
         "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { db } from '@/db';",
+        "import { eq } from 'drizzle-orm';",
+        "import { orm } from '@/db';",
         "import { FALLBACK, SUFFIX } from '@/defaults';",
+        "import { projects } from '@/schema';",
         '',
         'export default (async ({ params: { projectId, tenant = projectId + SUFFIX } = FALLBACK }, next) => {',
-        '  await db.projects.get(tenant);',
+        '  await orm.select({ id: projects.id }).from(projects).where(eq(projects.id, tenant));',
         '  return next();',
         '}) satisfies RouteMiddleware<{ projectId: string; tenant?: string }>;',
       ),
@@ -1255,11 +1611,16 @@ describe('the compile of what a route middleware computes before `next`, and of 
     const { app, compiled } = await compiledWith(
       file(
         "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { db } from '@/db';",
+        "import { eq } from 'drizzle-orm';",
+        "import { orm } from '@/db';",
+        "import { projects } from '@/schema';",
         '',
         'export default (async ({ params }, next) => {',
-        '  const project = await db.projects.get(params.projectId);',
-        "  if (project === null) return new Response('Unauthorized', { status: 401 });",
+        '  const [project] = await orm',
+        '    .select({ title: projects.title, published: projects.published })',
+        '    .from(projects)',
+        '    .where(eq(projects.id, params.projectId));',
+        "  if (project === undefined) return new Response('Unauthorized', { status: 401 });",
         "  if (project.title === '') return new Response('', { headers: [['Vary', 'Cookie']] });",
         "  if (!project.published) return new Response('{}', { headers: { 'Content-Type': 'application/json' } });",
         '  if (project.title.length > 1) return new Response(undefined, { status: 204 });',

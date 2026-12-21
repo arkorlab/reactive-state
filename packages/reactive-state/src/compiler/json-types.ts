@@ -3,6 +3,7 @@ import {
   type EnumMember,
   type Expression,
   type IndexedAccessTypeNode,
+  type IndexSignatureDeclaration,
   isArrayTypeNode,
   isComputedPropertyName,
   isConstructorTypeNode,
@@ -302,12 +303,21 @@ function memberPart({ at, member, value }: ObjectMember, walk: Walk): NonJsonPar
     return value === undefined ? admitting(member, ANY) : partOf(value, there, true);
   }
   if (isIndexSignatureDeclaration(member)) {
-    const [key] = member.parameters;
-    return key?.type !== undefined && mayBeSymbol(key.type, at, walk.reading)
-      ? admitting(member, SYMBOL_KEY)
-      : partOf(member.type, there, true);
+    return indexPart(member, there);
   }
   return admitting(member, isMethodSignatureDeclaration(member) ? METHOD : UNTOLD);
+}
+
+/**
+ * What an index of an object's type admits: an entry a symbol may name, its value — and any value,
+ * of an index typed of nothing, which TypeScript refuses.
+ */
+function indexPart(member: IndexSignatureDeclaration, there: Walk): NonJsonPart | undefined {
+  const [key] = member.parameters;
+  if (key?.type !== undefined && mayBeSymbol(key.type, there.at, there.reading)) {
+    return admitting(member, SYMBOL_KEY);
+  }
+  return member.type === undefined ? admitting(member, ANY) : partOf(member.type, there, true);
 }
 
 /** Whether a computed name is written as text or a number: `['id']`, `[0]`. */

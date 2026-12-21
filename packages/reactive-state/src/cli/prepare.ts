@@ -35,11 +35,12 @@ async function firstRecordsOf(srcDir: string): Promise<(() => Promise<void>) | u
 /**
  * Runs Drizzle's migrations of `database`, where it is `reactiveDb`'s and `projectDir` holds any,
  * then the export `seed` of `<srcDir>/seed.ts`, where there is one: once of a database of
- * `reactiveDb`, which notes it, and at each start of one that opens no connection of its own. The
- * two run alone of the hosts of the database, as a new one is what they make.
+ * `reactiveDb`, which notes it, and at each start of one that opens no connection of its own, or
+ * of an application of no database. The two run alone of the hosts of the database, as a new one
+ * is what they make.
  */
 export async function prepare(
-  database: AnyDatabase,
+  database: AnyDatabase | undefined,
   projectDir: string,
   srcDir: string,
 ): Promise<void> {

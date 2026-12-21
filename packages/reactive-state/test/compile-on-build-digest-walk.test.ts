@@ -59,6 +59,7 @@ function component(name: string): string {
  */
 const NAMES = [
   'node_modules',
+  '.arkor',
   '.git',
   '.next',
   '.pnpm-store',
@@ -261,6 +262,16 @@ describe('a compile skipped for what it read, and the folders its inputs’ walk
 
       expect(proxied).toMatchObject({ changed: true, compiled: true });
       expect(isShared()).toMatchObject({ shared: false });
+      await expect(compileProject(given)).resolves.toMatchObject({ compiled: false });
+    });
+
+    it('compiles again once an instrumentation stands beside it', async () => {
+      const { given, shared } = beside();
+      await compileProject(given);
+
+      put(shared, { 'instrumentation.ts': 'export function register() {}\n' });
+
+      await expect(compileProject(given)).resolves.toMatchObject({ compiled: true });
       await expect(compileProject(given)).resolves.toMatchObject({ compiled: false });
     });
   });

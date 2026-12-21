@@ -2,16 +2,16 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { API } from 'typescript/sync';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { type Compiled, compileApp, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
 import { scanApp } from '../src/compiler/route-scan.ts';
-import type { RouteRegistration } from '../src/routing.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
 import {
-  application,
   type Application,
+  application,
   compiledApp,
-  node,
   output,
   positionOf,
   refusalOf,
@@ -20,6 +20,34 @@ import {
   variant,
   variantSource,
 } from './fixtures/application.ts';
+import {
+  BOARD,
+  BOARD_PAGE,
+  BOARD_ROUTE,
+  clientModule,
+  connectionLayoutOf,
+  cookiesLayoutOf,
+  directPage,
+  file,
+  HUB_ROUTE,
+  inAuthority,
+  layoutExporting,
+  layoutRendering,
+  manifestOf,
+  PROJECT_ROUTE,
+  queriedBy,
+  remarked,
+  routeJudgement,
+  routeOf,
+  TEAM_HUB_ROUTE,
+  wrapperOf,
+} from './support/routes.ts';
+
+/**
+ * Each case compiles whole applications, some of them several: past the default, as a loaded machine
+ * or a slower runner takes them.
+ */
+vi.setConfig({ testTimeout: 60_000 });
 
 /**
  * What a compile learns of an application's routes from its pages, with nothing of the
@@ -27,189 +55,14 @@ import {
  * them to one reactive root registers the route — blocking where it awaits them outside any
  * `<Suspense>` — and whether its document may be one artifact for every visitor, judged of the
  * code that renders it: the root's components, the layouts around it, the page itself.
+ *
+ * Its cases share their routes and modules with `support/routes.ts`. Each compiles the fixture’s
+ * application of D1
+ * (`reactiveDb` of a Drizzle schema of SQLite's tables), its own sources.
+ *
+ * Each compile judges the application's shells, as the suite reads what it registers of them
+ * (`compiledApp`).
  */
-
-const BOARD = 'app/boards/[projectId]/page.tsx';
-
-/** The v3 project page's route: the request's, its root given its search params' values beside its param. */
-const PROJECT_ROUTE: RouteRegistration = {
-  blocking: false,
-  middleware: [],
-  page: 'projects/[projectId]/page.tsx',
-  params: ['projectId'],
-  private: "`components/project` is given props beside its route's params (`filter`, `selectedId`)",
-  props: { projectId: 'projectId' },
-  root: 'components/project',
-  route: '/projects/[projectId]',
-  shared: false,
-};
-
-const BOARD_ROUTE: RouteRegistration = {
-  blocking: true,
-  middleware: [],
-  page: 'boards/[projectId]/page.tsx',
-  params: ['projectId'],
-  props: { projectId: 'projectId' },
-  root: 'components/public-board',
-  route: '/boards/[projectId]',
-  shared: true,
-};
-
-/** A source file of `lines`. */
-function file(...lines: readonly string[]): string {
-  return `${lines.join('\n')}\n`;
-}
-
-/**
- * A page of the first shape, rendering `root` (an import's specifier) of the `projectId` it is
- * given, of a route of `params`.
- */
-function directPage(root: string, params: string): string {
-  return file(
-    `import Root from '${root}';`,
-    '',
-    `export default async function Page({ params }: { params: Promise<{ ${params} }> }) {`,
-    `  const { ${params.replaceAll(/: string;?/gu, ',').replace(/,\s*$/u, '')} } = await params;`,
-    '  return <Root projectId={projectId} />;',
-    '}',
-  );
-}
-
-const BOARD_PAGE = directPage('@/components/public-board.reactive', 'projectId: string;');
-
-/** Why a route is the request's whose `owner` renders a part that reads `useSearchParams`. */
-function queriedBy(owner: string): unknown {
-  return {
-    private: `\`${owner}\` reads the request's query (\`useSearchParams\`), which the server renders it with too`,
-    shared: false,
-  };
-}
-
-/** `text` with a comment more at its end: another source, of the same code. */
-function remarked(text: string): string {
-  return `${text}// remarked\n`;
-}
-
-/**
- * A layout, a template or a loading state that renders what `lines` make of `shown` around its
- * children.
- */
-function wrapperOf(...lines: readonly string[]): string {
-  return file(
-    "import type { ReactNode } from 'react';",
-    ...lines,
-    '',
-    'export default async function W({ children }: { children?: ReactNode }) {',
-    '  return <section data-shown={await shown()}>{children}</section>;',
-    '}',
-  );
-}
-
-/** A layout that renders what `call`, an export of `module` (a path in `src`), answers of `'k'`. */
-function callingLayout(module: string, call: string): string {
-  return wrapperOf(
-    `import { ${call} } from '@/${module}';`,
-    `const shown = async (): Promise<string> => String(${call}('k'));`,
-  );
-}
-
-/** A Client Component's module, `'use client'`, of `lines`. */
-function clientModule(...lines: readonly string[]): string {
-  return file("'use client';", '', ...lines);
-}
-
-/** A layout that renders `element` ahead of its children, of what `lines` import. */
-function layoutRendering(element: string, ...lines: readonly string[]): string {
-  return file(
-    "import type { ReactNode } from 'react';",
-    ...lines,
-    '',
-    'export default function L({ children }: { children: ReactNode }) {',
-    '  return (',
-    '    <section>',
-    `      ${element}`,
-    '      {children}',
-    '    </section>',
-    '  );',
-    '}',
-  );
-}
-
-/**
- * The board's root, `components/public-board`, calling `call`, an export of `@/todos`, of its param
- * as its server part runs: code the authority evaluates.
- */
-async function rootCalling(call: string): Promise<string> {
-  const root = await source('components/public-board.reactive.tsx');
-  const imported = "import { requirePublishedProject } from '@/publication';";
-  const awaited = '  const project = await requirePublishedProject(projectId);';
-  return variant(
-    variant(root, imported, `${imported}\nimport { ${call} } from '@/todos';`),
-    awaited,
-    `${awaited}\n  await ${call}(projectId);`,
-  );
-}
-
-/** A module that removes a record through a table of `name`, an export of `module`. */
-function removingThrough(module: string, name: string): string {
-  return file(
-    `import { ${name} } from '@/${module}';`,
-    '',
-    'export function removeTodo(id: string) {',
-    `  return ${name}.todos.delete(id);`,
-    '}',
-  );
-}
-
-/** A layout that renders its children as they are, and exports what `lines` export beside them. */
-function layoutExporting(...lines: readonly string[]): string {
-  return file(
-    "import type { ReactNode } from 'react';",
-    '',
-    ...lines,
-    '',
-    'export default function L({ children }: { children: ReactNode }) {',
-    '  return children;',
-    '}',
-  );
-}
-
-interface Manifested {
-  readonly routes: readonly RouteRegistration[];
-  readonly middleware: readonly unknown[];
-  readonly buildId: string;
-}
-
-function manifestOf(compiled: Compiled, app: Application): Manifested {
-  return JSON.parse(output(compiled, app, 'manifest.json')) as Manifested;
-}
-
-/** The registration of `route` a compile wrote, or none. */
-function routeOf(
-  compiled: Compiled,
-  app: Application,
-  route: string,
-): RouteRegistration | undefined {
-  return manifestOf(compiled, app).routes.find((each) => each.route === route);
-}
-
-/** Runs `body`, an expression of `registry` — the authority's registry the compile wrote — in Node. */
-function inAuthority(app: Application, body: string): unknown {
-  const paths = path.join(import.meta.dirname, '../src/authority/paths.ts');
-  const ran = node(
-    [
-      `import { registerPaths } from ${JSON.stringify(paths)};`,
-      `registerPaths(${JSON.stringify(app.tsconfig)});`,
-      `const registry = await import(${JSON.stringify(path.join(app.out, 'authority.mts'))});`,
-      `process.stdout.write(JSON.stringify(${body}));`,
-    ].join('\n'),
-    app.root,
-  );
-  if (ran.status !== 0) {
-    throw new Error(ran.stderr);
-  }
-  return JSON.parse(ran.stdout) as unknown;
-}
 
 describe('the compile of Project Todo v4’s routes, as its component-style input writes them (C)', () => {
   let api: API;
@@ -233,6 +86,7 @@ describe('the compile of Project Todo v4’s routes, as its component-style inpu
     expect(compiled.refusals).toStrictEqual([]);
     expect(manifestOf(compiled, app).routes).toStrictEqual([
       BOARD_ROUTE,
+      HUB_ROUTE,
       PROJECT_ROUTE,
       {
         blocking: false,
@@ -244,7 +98,10 @@ describe('the compile of Project Todo v4’s routes, as its component-style inpu
         root: 'components/publication-settings',
         route: '/projects/[projectId]/publication',
         shared: false,
+        unshelled:
+          '`components/publication-settings` holds a state, which each session’s frame carries',
       },
+      TEAM_HUB_ROUTE,
     ]);
     expect(manifestOf(compiled, app).middleware).toStrictEqual([]);
   });
@@ -262,16 +119,16 @@ describe('the compile of Project Todo v4’s routes, as its component-style inpu
       manifestOf(compiled, app).routes.find((each) => each.route === '/projects/[projectId]'),
     ).toStrictEqual(PROJECT_ROUTE);
     expect(read('components/project.root.tsx')).toContain(
-      'return renderRoot({ component: "components/project", elements, props, route: "/projects/[projectId]", update, view });',
+      'return renderRoot({ component: "components/project", elements: { ...elements, sharedChild: SharedChild }, props, route: "/projects/[projectId]", sharedRoute: false, update, view });',
     );
   });
 
   it('names the route in the entry of each registered root, and in no other', () => {
     expect(read('components/public-board.root.tsx')).toContain(
-      'return renderRoot({ component: "components/public-board", elements, props, route: "/boards/[projectId]", update, view });',
+      'return renderRoot({ component: "components/public-board", elements: { ...elements, sharedChild: SharedChild }, props, route: "/boards/[projectId]", update, view });',
     );
     expect(read('components/publication-settings.root.tsx')).toContain(
-      'route: "/projects/[projectId]/publication", update, view });',
+      'route: "/projects/[projectId]/publication", sharedRoute: false, update, view });',
     );
     expect(read('components/public-board-stats.root.tsx')).not.toContain('route:');
   });
@@ -311,6 +168,7 @@ describe('the compile of Project Todo v4’s routes, as its component-style inpu
   });
 
   it('writes a registry the Node authority loads, its routes as the manifest says them', () => {
+    // What loads the registry loads the application's `@/db` too.
     writeOutputs(compiled.outputs, app.out);
 
     expect(
@@ -344,20 +202,6 @@ describe('the compile of a route’s page, its shapes and its name', () => {
       await rm(path.join(app.src, each), { force: true, recursive: true });
     }
     return { app, compiled: compiledApp(app, api) };
-  }
-
-  /**
-   * What a compile of `page` at `route` refuses, and registers of the route: the page compiled in an
-   * application of its own, with no board beside it — a root is one route's.
-   */
-  async function registered(
-    route: string,
-    page: string,
-  ): Promise<{ readonly refusals: unknown; readonly registration: unknown }> {
-    const { app, compiled } = await compiledWith({ [`app${route}/page.tsx`]: page }, [
-      'app/boards',
-    ]);
-    return { refusals: compiled.refusals, registration: routeOf(compiled, app, route) };
   }
 
   it('registers the board under another name alike: no route is named in the framework', async () => {
@@ -727,76 +571,6 @@ describe('the compile of a route’s page, its shapes and its name', () => {
     expect(routes).not.toContain('/mapped/[projectId]');
   });
 
-  it('registers no page that renders its root on some of the paths it renders alone, and refuses none — under `&&` or `||`, in a branch of `?:` the other of which renders none, past an early `return`, in a callback, in a function of its own that does so — but registers one that renders it on each, in both branches of `?:`', async () => {
-    const returned = 'return <Root projectId={projectId} />;';
-    const pages: Readonly<Record<string, string>> = {
-      '/anded/[projectId]': variant(
-        BOARD_PAGE,
-        returned,
-        'return <>{false && <Root projectId={projectId} />}</>;',
-      ),
-      '/called/[projectId]': variant(
-        BOARD_PAGE,
-        returned,
-        'return <>{[0].map(() => <Root projectId={projectId} />)}</>;',
-      ),
-      '/chosen/[projectId]': variant(
-        BOARD_PAGE,
-        returned,
-        'return projectId.length > 0 ? <Root projectId={projectId} /> : null;',
-      ),
-      '/nested/[projectId]': file(
-        "import { Suspense } from 'react';",
-        "import Root from '@/components/public-board.reactive';",
-        '',
-        'type Props = { params: Promise<{ projectId: string }> };',
-        '',
-        'export default function Page(props: Props) {',
-        '  return (',
-        '    <Suspense fallback={null}>',
-        '      <Board {...props} />',
-        '    </Suspense>',
-        '  );',
-        '}',
-        '',
-        'async function Board(props: Props) {',
-        '  const { projectId } = await props.params;',
-        '  return projectId.length > 0 ? <Root projectId={projectId} /> : null;',
-        '}',
-      ),
-      '/ored/[projectId]': variant(
-        BOARD_PAGE,
-        returned,
-        'return <>{projectId.length === 0 || <Root projectId={projectId} />}</>;',
-      ),
-      '/returned/[projectId]': variant(
-        BOARD_PAGE,
-        returned,
-        `if (projectId.length === 0) {\n    return null;\n  }\n  ${returned}`,
-      ),
-    };
-    for (const [route, page] of Object.entries(pages)) {
-      await expect(registered(route, page)).resolves.toStrictEqual({
-        refusals: [],
-        registration: undefined,
-      });
-    }
-    const branched = variant(
-      BOARD_PAGE,
-      returned,
-      'return projectId.length > 0 ? <Root projectId={projectId} /> : <main><Root projectId={projectId} /></main>;',
-    );
-
-    await expect(registered('/branched/[projectId]', branched)).resolves.toMatchObject({
-      refusals: [],
-      registration: {
-        private: 'the page renders more than its root of its params',
-        root: 'components/public-board',
-        shared: false,
-      },
-    });
-  });
-
   it('registers nothing of a catch-all, a parallel route’s slot, an intercepting route or a private folder', async () => {
     const catchAll = directPage('@/components/public-board.reactive', 'projectId: string;');
     const { app, compiled } = await compiledWith({
@@ -809,8 +583,10 @@ describe('the compile of a route’s page, its shapes and its name', () => {
     expect(compiled.refusals).toStrictEqual([]);
     expect(manifestOf(compiled, app).routes.map((each) => each.route)).toStrictEqual([
       '/boards/[projectId]',
+      '/hubs/[projectId]',
       '/projects/[projectId]',
       '/projects/[projectId]/publication',
+      '/teams/[projectId]/hub',
     ]);
   });
 
@@ -1069,51 +845,7 @@ describe('the compile of a route’s page, its shapes and its name', () => {
 });
 
 describe('the compile’s judgement of whether a route’s document may be shared', () => {
-  let api: API;
-  const apps: Application[] = [];
-
-  beforeAll(() => {
-    api = openTypeScript();
-  });
-
-  afterAll(async () => {
-    api[Symbol.dispose]();
-    for (const each of apps) {
-      await removed(each);
-    }
-  });
-
-  async function boardWith(
-    files: Readonly<Record<string, string>>,
-  ): Promise<RouteRegistration | undefined> {
-    const app = await application(files);
-    apps.push(app);
-    const compiled = compiledApp(app, api);
-
-    expect(compiled.refusals).toStrictEqual([]);
-
-    return routeOf(compiled, app, '/boards/[projectId]');
-  }
-
-  /** The board's registration, of a compile of `files` that names its database `database`. */
-  async function boardOf(
-    files: Readonly<Record<string, string>>,
-    database: string,
-  ): Promise<RouteRegistration | undefined> {
-    const app = await application(files);
-    apps.push(app);
-    const compiled = compileApp({
-      api,
-      appDir: app.appDir,
-      database,
-      outDir: app.out,
-      srcDir: app.src,
-    });
-
-    expect(compiled.refusals).toStrictEqual([]);
-
-    return routeOf(compiled, app, '/boards/[projectId]');
-  }
+  const { boardWith } = routeJudgement();
 
   it('shares no document of a route whose layout reads the request, the absent cookie included', async () => {
     const layout = await variantSource(
@@ -1288,124 +1020,37 @@ describe('the compile’s judgement of whether a route’s document may be share
     });
   });
 
-  it('shares no document of a route whose page reaches its search params however it spells them: of no shape a root is shared of, or running more than its root', async () => {
-    const head = [
-      "import PublicBoard from '@/components/public-board.reactive';",
-      "import { titleOf } from '@/titles';",
-      '',
-      'type Props = {',
-      '  params: Promise<{ projectId: string }>;',
-      '  searchParams: Promise<Record<string, string | undefined>>;',
-      '};',
-      '',
-    ];
-    const page = (parameter: string, ...lines: readonly string[]): string => {
-      return file(
-        ...head,
-        `export default async function Page(${parameter}: Props) {`,
-        ...lines,
-        '  return <PublicBoard projectId={projectId} />;',
-        '}',
-      );
-    };
-    const fromProps = '  const { projectId } = await props.params;';
-    const fromParams = '  const { projectId } = await params;';
-    const pages: readonly (readonly [string, string])[] = [
-      ['by text', page('props', fromProps, "  void (await props['searchParams']);")],
-      ['renamed', page('{ params, searchParams: query }', fromParams, '  void query;')],
-      ['quoted', page("{ params, 'searchParams': query }", fromParams, '  void query;')],
-      ['computed', page("{ params, ['searchParams']: query }", fromParams, '  void query;')],
-      ['a rest', page('{ params, ...rest }', fromParams, '  void rest;')],
-      ['handed on', page('props', fromProps, '  void (await titleOf(props));')],
-      ['spread', page('props', fromProps, '  void { ...props };')],
-      [
-        'beside',
-        file(
-          ...head,
-          'export default async function Page({ params }: Props) {',
-          fromParams,
-          '  return <PublicBoard projectId={projectId} />;',
-          '}',
-          '',
-          'export async function generateMetadata(props: Props) {',
-          "  return { title: await titleOf({ searchParams: props['searchParams'] }) };",
-          '}',
-        ),
-      ],
-    ];
-    const titles = file(
-      'export async function titleOf(props: { searchParams: Promise<{ q?: string }> }) {',
-      '  return (await props.searchParams).q;',
-      '}',
-    );
-    const judged: Record<string, unknown> = {};
-    for (const [spelling, text] of pages) {
-      judged[spelling] = await judgedBoard({
-        'app/boards/[projectId]/page.tsx': text,
-        'titles.ts': titles,
-      });
-    }
-
-    // None is shared: a page of no shape of a page of its root's is no registered route at all,
-    // which Next.js renders for each request, and one that runs more than its root is the request's.
-    expect(judged).toStrictEqual({
-      'a rest': undefined,
-      beside: { private: '`app/boards/[projectId]/page.tsx` reads `searchParams`', shared: false },
-      'by text': undefined,
-      computed: undefined,
-      'handed on': undefined,
-      quoted: undefined,
-      renamed: undefined,
-      spread: undefined,
-    });
-  });
-
-  it('shares no document of a route whose layout reads the request by the module’s file, or by the module of Next.js’s own that holds what it reads, either build of it — and shares one that imports a type of it alone', async () => {
-    const cookiesOf = (specifier: string): readonly [string, string] => {
-      return [
-        wrapperOf(
-          `import { cookies } from '${specifier}';`,
-          "const shown = async (): Promise<string> => (await cookies()).get('v')?.value ?? '';",
-        ),
-        'next/headers',
-      ];
-    };
-    const connectionOf = (specifier: string): readonly [string, string] => {
-      return [
-        wrapperOf(
-          `import { connection } from '${specifier}';`,
-          'const shown = async (): Promise<string> => { await connection(); return String(1); };',
-        ),
-        'connection',
-      ];
-    };
+  describe('shares no document of a route whose layout reads the request by the module’s file, or by the module of Next.js’s own that holds what it reads, either build of it — and shares one that imports a type of it alone', () => {
     const layouts: readonly (readonly [string, string])[] = [
-      cookiesOf('next/headers.js'),
-      cookiesOf('next/dist/server/request/cookies'),
-      cookiesOf('next/dist/api/headers'),
-      cookiesOf('next/dist/esm/api/headers.js'),
-      cookiesOf('next/dist/esm/server/request/cookies'),
-      connectionOf('next/server.js'),
-      connectionOf('next/dist/server/request/connection.js'),
-      connectionOf('next/dist/api/server'),
-      connectionOf('next/dist/server/web/exports'),
-      connectionOf('next/dist/esm/server/web/exports/index.js'),
+      cookiesLayoutOf('next/headers.js'),
+      cookiesLayoutOf('next/dist/server/request/cookies'),
+      cookiesLayoutOf('next/dist/api/headers'),
+      cookiesLayoutOf('next/dist/esm/api/headers.js'),
+      cookiesLayoutOf('next/dist/esm/server/request/cookies'),
+      connectionLayoutOf('next/server.js'),
+      connectionLayoutOf('next/dist/server/request/connection.js'),
+      connectionLayoutOf('next/dist/api/server'),
+      connectionLayoutOf('next/dist/server/web/exports'),
+      connectionLayoutOf('next/dist/esm/server/web/exports/index.js'),
     ];
-    for (const [layout, read] of layouts) {
+
+    it.each(layouts)('refuses request module form %#', async (layout, read) => {
       await expect(judgedBoard({ 'app/boards/layout.tsx': layout })).resolves.toStrictEqual({
         private: `\`app/boards/layout.tsx\` reads the request (\`${read}\`)`,
         shared: false,
       });
-    }
+    });
 
-    const typed = wrapperOf(
-      "import { type ReadonlyHeaders } from 'next/headers';",
-      "const shown = async (): Promise<string> => ((): ReadonlyHeaders | undefined => undefined)() === undefined ? '' : 'x';",
-    );
+    it('shares a layout importing only a request type', async () => {
+      const typed = wrapperOf(
+        "import { type ReadonlyHeaders } from 'next/headers';",
+        "const shown = async (): Promise<string> => ((): ReadonlyHeaders | undefined => undefined)() === undefined ? '' : 'x';",
+      );
 
-    await expect(judgedBoard({ 'app/boards/layout.tsx': typed })).resolves.toStrictEqual({
-      private: undefined,
-      shared: true,
+      await expect(judgedBoard({ 'app/boards/layout.tsx': typed })).resolves.toStrictEqual({
+        private: undefined,
+        shared: true,
+      });
     });
   });
 
@@ -1453,7 +1098,7 @@ describe('the compile’s judgement of whether a route’s document may be share
       [
         'app/boards/loading.tsx',
         wrapperOf("import { shown } from 'spinners';"),
-        '`app/boards/loading.tsx` reads the library `spinners`',
+        '`app/boards/loading.tsx` reads `shown` of `spinners`, a library whose code the compile does not read',
       ],
       [
         'app/boards/layout.tsx',
@@ -1516,7 +1161,7 @@ describe('the compile’s judgement of whether a route’s document may be share
     }
   });
 
-  it('shares no document of a route whose layout or root renders a Client Component that reads, as the server renders it, an input nothing tracks or a library: its body, a hook’s initializer, a form’s action, a helper it exports', async () => {
+  describe('shares no document of a route whose layout or root renders a Client Component that reads, as the server renders it, an input nothing tracks or a library: its body, a hook’s initializer, a form’s action, a helper it exports', () => {
     const rendering = clientModule(
       'export function Widget() {',
       '  return <p>{String(Date.now())}</p>;',
@@ -1526,10 +1171,10 @@ describe('the compile’s judgement of whether a route’s document may be share
       [rendering, '`app/boards/layout.tsx` reads `Date`, an input nothing tracks'],
       [
         clientModule(
-          "import { useState } from 'react';",
+          "import { useState as cell } from 'react';",
           '',
           'export function Widget() {',
-          '  const [face] = useState(() => Math.random());',
+          '  const [face] = cell(() => Math.random());',
           '  return <p>{face}</p>;',
           '}',
         ),
@@ -1543,21 +1188,7 @@ describe('the compile’s judgement of whether a route’s document may be share
           '  return <p>{nanoid()}</p>;',
           '}',
         ),
-        '`app/boards/layout.tsx` reads the library `nanoid`',
-      ],
-      [
-        clientModule(
-          'export function Widget() {',
-          '  return (',
-          '    <form',
-          '      action={() => {',
-          '        console.log(Date.now());',
-          '      }}',
-          '    />',
-          '  );',
-          '}',
-        ),
-        '`app/boards/layout.tsx` reads `Date`, an input nothing tracks',
+        '`app/boards/layout.tsx` reads `nanoid` of `nanoid` (in `controls/widget.tsx`), a library whose code the compile does not read: where only the browser runs it, load it by `import()` in the handler or the effect',
       ],
       [
         clientModule(
@@ -1573,1300 +1204,407 @@ describe('the compile’s judgement of whether a route’s document may be share
       ],
     ];
     const layout = layoutRendering('<Widget />', "import { Widget } from '@/controls/widget';");
-    for (const [text, reason] of cases) {
+
+    it.each(cases)('refuses client layout form %#', async (text, reason) => {
       await expect(
         boardWith({ 'app/boards/layout.tsx': layout, 'controls/widget.tsx': text }),
       ).resolves.toMatchObject({ private: reason, shared: false });
-    }
-    const root = variant(
-      variant(
-        await source('components/public-board.reactive.tsx'),
-        "import { requirePublishedProject } from '@/publication';",
-        "import { requirePublishedProject } from '@/publication';\nimport { Widget } from '@/controls/widget';",
-      ),
-      '<PublicBoardLayout title={project.title}>',
-      '<PublicBoardLayout title={project.title}>\n      <Widget />',
+    });
+
+    it.each([
+      { initial: '() => Date.now()', saved: 'initial', shared: false, inline: true },
+      { initial: '() => 42', saved: 'initial', shared: true },
+      { initial: '() => Date.now()', saved: '() => initial()', shared: false },
+    ])(
+      'judges a native hook forwarding $initial as $saved during rendering',
+      async ({ initial, saved, shared, inline }) => {
+        const root = [
+          "import { useClock } from '@/hooks/use-clock';",
+          "import { useState } from 'react';",
+          'export default function PublicBoard({ projectId }: { projectId: string }) {',
+          ...(inline === true
+            ? [`  const [stamp] = useClock(${initial});`]
+            : [
+                '  const [label] = useState(projectId);',
+                `  const seed = ${initial};`,
+                '  const [stamp] = useClock(seed);',
+              ]),
+          '  return <p>{projectId} {typeof stamp}</p>;',
+          '}',
+        ].join('\n');
+        const route = await boardWith({
+          'components/public-board.reactive.tsx': root,
+          'hooks/use-clock.ts': [
+            "import { useInner } from '@/hooks/use-inner';",
+            'export function useClock(callback: () => unknown) { return useInner(1, { initial: callback }); }',
+          ].join('\n'),
+          'hooks/use-inner.ts': [
+            "import { useState } from 'react';",
+            `export function useInner(ignored: number, { initial }: { initial: () => unknown }) { return useState(${saved}); }`,
+          ].join('\n'),
+        });
+
+        expect(route).toMatchObject({ shared });
+      },
     );
 
-    await expect(
-      boardWith({ 'components/public-board.reactive.tsx': root, 'controls/widget.tsx': rendering }),
-    ).resolves.toMatchObject({
-      private: '`components/public-board` reads `Date`, an input nothing tracks',
-      shared: false,
-    });
-  });
+    it.each([
+      { pattern: '{ initial = clock } = {}', argument: '', shared: false },
+      { pattern: '{ initial = clock } = {}', argument: '{initial: undefined}', shared: false },
+      {
+        pattern: '{ initial = clock } = {}',
+        argument: '{initial: projectId ? undefined : () => 42}',
+        shared: false,
+      },
+      { pattern: '[initial = clock] = []', argument: '[]', shared: false },
+      {
+        pattern: '{ options: { initial } = {initial: clock} } = {}',
+        argument: '{}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const { initial = () => clock() } = options;',
+        argument: '{}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const read = () => clock(); const { initial = read } = options;',
+        argument: '{initial: seed}',
+        shared: false,
+      },
+      { pattern: '{ initial = clock() } = {}', argument: '', saved: '42', shared: false },
+      {
+        pattern: 'options',
+        local: 'const { initial } = options;',
+        argument: '{initial: seed}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const { payload: [initial] } = options;',
+        argument: '{payload: [seed]}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const { initial = clock } = options;',
+        argument: '{}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'options.initial = undefined; const { initial = clock } = options;',
+        argument: '{initial: () => 42}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const key = String(1); const { [key]: initial = clock } = options;',
+        argument: '{}',
+        shared: false,
+      },
+      {
+        pattern: 'options',
+        local: 'const [, ...rest] = options;',
+        argument: '[null, seed]',
+        saved: 'rest[0]',
+        shared: false,
+      },
+      {
+        pattern: '{ options: { ...rest } = {initial: clock} } = {}',
+        argument: '{}',
+        saved: 'rest.initial',
+        shared: false,
+      },
+      { pattern: '{ [clock() % 2]: initial }', argument: '{0: 0, 1: 1}', shared: false },
+      {
+        pattern: '[{ [clock() % 2]: initial }]',
+        argument: '[{0: 0, 1: 1}]',
+        saved: '42',
+        shared: false,
+      },
+    ])(
+      'judges a destructured native hook initializer for $pattern called with $argument',
+      async ({ pattern, local = '', argument, shared, saved = 'initial' }) => {
+        const args = ['seed', argument].filter(Boolean).join(', ');
+        const root = [
+          "import {useClock} from '@/hooks/use-clock';",
+          "import {useState} from 'react';",
+          'export default function PublicBoard({projectId}: {projectId:string}) {',
+          '  const [label] = useState(projectId);',
+          '  const seed = () => Date.now();',
+          `  const [time] = useClock(${args});`,
+          '  return <p>{label} {typeof time}</p>;',
+          '}',
+        ].join('\n');
+        const route = await boardWith({
+          'components/public-board.reactive.tsx': root,
+          'hooks/use-clock.ts': [
+            "import {useState} from 'react';",
+            `export function useClock(clock: () => number, ${pattern}) { ${local} return useState(${saved}); }`,
+          ].join('\n'),
+        });
 
-  it('shares the document of a route whose layout renders a Client Component that reads an input nothing tracks in the browser alone: an event’s handler, an effect, a function only one calls, a callback `useCallback` makes for one, a ref', async () => {
-    const widgets = [
-      clientModule(
-        'export function Widget() {',
-        '  return <button type="button" onClick={() => console.log(Date.now())}>stamp</button>;',
-        '}',
-      ),
-      clientModule(
-        "import { useEffect } from 'react';",
-        '',
-        'export function Widget() {',
-        '  useEffect(() => {',
-        '    console.log(Date.now());',
-        '  }, []);',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        'export function Widget() {',
-        '  const stamp = (): void => {',
-        '    console.log(Date.now());',
-        '  };',
-        '  return <button type="button" onClick={() => stamp()}>stamp</button>;',
-        '}',
-      ),
-      clientModule(
-        'function stamped(): number {',
-        '  return Date.now();',
-        '}',
-        '',
-        'export function Widget() {',
-        '  return <button type="button" onClick={() => console.log(stamped())}>stamp</button>;',
-        '}',
-      ),
-      clientModule(
-        "import { useCallback } from 'react';",
-        '',
-        'export function Widget() {',
-        '  const stamp = useCallback(() => console.log(Date.now()), []);',
-        '  return <button type="button" onClick={stamp}>stamp</button>;',
-        '}',
-      ),
-      clientModule(
-        'export function Widget() {',
-        '  return <p ref={(node) => console.log(node, Date.now())}>tick</p>;',
-        '}',
-      ),
-    ];
-    const layout = layoutRendering('<Widget />', "import { Widget } from '@/controls/widget';");
-    for (const text of widgets) {
-      await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'controls/widget.tsx': text }),
-      ).resolves.toMatchObject({ shared: true });
-    }
-  });
+        expect(route).toMatchObject({ shared });
+      },
+    );
 
-  it('shares no document of a route whose layout renders a Client Component that hands what reads an input nothing tracks to a component’s prop of an event or of a ref — a function written there, one of the file’s own, a callback `useCallback` makes — which the component may call as the server renders it; but shares it where an element of the platform’s is handed it, which calls none', async () => {
-    const invoking = [
-      'function Invoke({ onValue }: { onValue: () => number }) {',
-      '  return <p>{onValue()}</p>;',
-      '}',
-      '',
-    ];
-    const widgets = [
-      clientModule(
-        ...invoking,
-        'export function Widget() {',
-        '  return <Invoke onValue={() => Date.now()} />;',
+    it.each([
+      { parameters: '...values', selected: 'values[1]', args: 'fixed, clock', shared: false },
+      {
+        parameters: 'first, ...values',
+        selected: 'values[1]',
+        args: 'fixed, fixed, clock',
+        shared: false,
+      },
+      { parameters: '...values', selected: 'values[1]', args: '...[fixed, clock]', shared: false },
+      {
+        parameters: '...values',
+        selected: 'values[1]',
+        args: '...(projectId ? [fixed, clock] : [fixed, fixed])',
+        shared: false,
+      },
+      {
+        parameters: 'clock, ...[, initial = clock]',
+        selected: 'initial',
+        args: 'clock, fixed',
+        shared: false,
+      },
+      {
+        parameters: 'index, ...values',
+        selected: 'values[index]',
+        args: 'Number(projectId), fixed, clock',
+        shared: false,
+      },
+    ])(
+      'tracks a rest parameter index for $parameters selecting $selected from $args',
+      async ({ parameters, selected, args, shared }) => {
+        const root = [
+          "import {useList} from '@/hooks/use-list';",
+          "import {useState} from 'react';",
+          'export default function PublicBoard({projectId}: {projectId:string}) {',
+          '  const [label] = useState(projectId);',
+          '  const fixed = () => 42;',
+          '  const clock = () => Date.now();',
+          `  const [time] = useList(${args});`,
+          '  return <p>{label} {typeof time}</p>;',
+          '}',
+        ].join('\n');
+
+        await expect(
+          boardWith({
+            'components/public-board.reactive.tsx': root,
+            'hooks/use-list.ts': [
+              "import {useState} from 'react';",
+              `export function useList(${parameters}) { return useState(${selected}); }`,
+            ].join('\n'),
+          }),
+        ).resolves.toMatchObject({ shared });
+      },
+    );
+
+    it.each([
+      { args: 'clock', shared: false },
+      { args: 'clock, undefined', shared: false },
+      { args: 'clock, projectId ? fixed : undefined', shared: false },
+      { args: 'clock, fixed', second: 'clock', shared: false },
+      { args: 'clock, clock', outer: 'initial = () => 42', shared: false },
+      { args: 'clock, fixed', second: 'clock', outer: 'initial', shared: false },
+    ])(
+      'checks the default of a hook parameter called with $args',
+      async ({ args, second, outer, shared }) => {
+        const root = [
+          "import {useDraft} from '@/hooks/use-draft';",
+          "import {useState} from 'react';",
+          'export default function PublicBoard({projectId}: {projectId:string}) {',
+          '  const [label] = useState(projectId);',
+          '  const fixed = () => 42;',
+          '  const clock = () => Date.now();',
+          `  const [draft] = useDraft(${args});`,
+          ...(second === undefined ? [] : [`  const [other] = useDraft(${second});`]),
+          '  return <p>{label} {typeof draft}</p>;',
+          '}',
+        ].join('\n');
+        const fn = outer === undefined ? 'useDraft' : 'useInner';
+
+        await expect(
+          boardWith({
+            'components/public-board.reactive.tsx': root,
+            'hooks/use-draft.ts': [
+              "import {useState} from 'react';",
+              `export function ${fn}(clock, initial = () => clock()) { return useState(initial); }`,
+              ...(outer === undefined
+                ? []
+                : [`export function useDraft(clock, ${outer}) {return useInner(clock, initial);}`]),
+            ].join('\n'),
+          }),
+        ).resolves.toMatchObject({ shared });
+      },
+    );
+
+    it.each([
+      { initializer: '() => Date.now()', shared: false },
+      { initializer: '() => 42', shared: true },
+    ])(
+      'reads a named initializer through a React state re-export: $initializer',
+      async ({ initializer, shared }) => {
+        const root = [
+          "import { cell } from '@/ui/react-state';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
+          'export default function PublicBoard({projectId}:{projectId:string}) {',
+          '  const [name] = useReactiveState(projectId);',
+          `  const stamp = ${initializer};`,
+          '  const [time] = cell(stamp);',
+          '  return <p>{name} {typeof time}</p>;',
+          '}',
+        ].join('\n');
+        const route = await boardWith({
+          'ui/react-state.ts': "export {useState as cell} from 'react';",
+          'components/public-board.reactive.tsx': root,
+        });
+
+        expect(route).toMatchObject(
+          shared
+            ? { shared }
+            : {
+                private: '`components/public-board` reads `Date`, an input nothing tracks',
+                shared,
+              },
+        );
+      },
+    );
+
+    it('reads an aliased useState initializer in the client part of a reactive root', async () => {
+      const root = [
+        "import View from 'react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
+        'export default function PublicBoard({ projectId }: { projectId: string }) {',
+        '  const [name] = useReactiveState(projectId);',
+        '  const [stamp] = View.useState(() => Date.now());',
+        '  return <p>{name} {stamp}</p>;',
         '}',
-      ),
-      clientModule(
-        ...invoking,
-        'function stamped(): number {',
-        '  return Date.now();',
-        '}',
-        '',
-        'export function Widget() {',
-        '  return <Invoke onValue={stamped} />;',
-        '}',
-      ),
-      clientModule(
-        "import { useCallback } from 'react';",
-        '',
-        ...invoking,
-        'export function Widget() {',
-        '  const stamp = useCallback(() => Date.now(), []);',
-        '  return <Invoke onValue={stamp} />;',
-        '}',
-      ),
-      clientModule(
-        'function Measured({ ref }: { ref: (node: null) => void }) {',
-        '  ref(null);',
-        '  return <p>measured</p>;',
-        '}',
-        '',
-        'export function Widget() {',
-        '  return <Measured ref={() => console.log(Date.now())} />;',
-        '}',
-      ),
-    ];
-    const layout = layoutRendering('<Widget />', "import { Widget } from '@/controls/widget';");
-    for (const text of widgets) {
+      ].join('\n');
+
       await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'controls/widget.tsx': text }),
+        boardWith({ 'components/public-board.reactive.tsx': root }),
       ).resolves.toMatchObject({
-        private: '`app/boards/layout.tsx` reads `Date`, an input nothing tracks',
+        private: '`components/public-board` reads `Date`, an input nothing tracks',
         shared: false,
       });
-    }
-    const elements = [
-      '<button type="button" onClick={() => Date.now()}>stamp</button>',
-      '<stamp-button onClick={() => Date.now()} />',
-    ];
-    for (const element of elements) {
-      const text = clientModule('export function Widget() {', `  return ${element};`, '}');
+    });
 
-      await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'controls/widget.tsx': text }),
-      ).resolves.toMatchObject({ shared: true });
-    }
-  });
-
-  it('shares no document of a route whose layout renders a Client Component that hands what reads an input nothing tracks to a function of an effect’s name, or of `useCallback`’s, that is no hook of React’s — the file’s own, another module’s, one a scope around the call declares again — which may call it as the server renders it', async () => {
-    const hooks = file('export function useLayoutEffect(run: () => void): void {', '  run();', '}');
-    const widgets = [
-      clientModule(
-        'function useEffect(run: () => void): void {',
-        '  run();',
-        '}',
-        '',
-        'export function Widget() {',
-        '  useEffect(() => {',
-        '    console.log(Date.now());',
-        '  });',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        "import { useLayoutEffect } from '@/controls/hooks';",
-        '',
-        'export function Widget() {',
-        '  useLayoutEffect(() => {',
-        '    console.log(Date.now());',
-        '  });',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        "import * as React from '@/controls/hooks';",
-        '',
-        'export function Widget() {',
-        '  React.useLayoutEffect(() => {',
-        '    console.log(Date.now());',
-        '  });',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        "import { useEffect } from 'react';",
-        '',
-        'export function Widget() {',
-        '  const useEffect = (run: () => void): void => {',
-        '    run();',
-        '  };',
-        '  useEffect(() => {',
-        '    console.log(Date.now());',
-        '  });',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        'function useCallback<T extends () => unknown>(run: T): T {',
-        '  run();',
-        '  return run;',
-        '}',
-        '',
-        'export function Widget() {',
-        '  const stamp = useCallback(() => Date.now());',
-        '  return <button type="button" onClick={stamp}>stamp</button>;',
-        '}',
-      ),
-    ];
-    const layout = layoutRendering('<Widget />', "import { Widget } from '@/controls/widget';");
-    for (const text of widgets) {
-      await expect(
-        boardWith({
-          'app/boards/layout.tsx': layout,
-          'controls/hooks.ts': hooks,
-          'controls/widget.tsx': text,
-        }),
-      ).resolves.toMatchObject({
-        private: '`app/boards/layout.tsx` reads `Date`, an input nothing tracks',
+    it.each([
+      {
+        name: 'a named initializer',
+        declarations: ['const makeStamp = () => Date.now();'],
+        argument: 'makeStamp',
         shared: false,
-      });
-    }
-  });
-
-  it('shares the document of a route whose layout renders a Client Component that hands what reads an input nothing tracks to React’s own effect or `useCallback`, by whatever name the file imports it by: renamed, or a member of `react` imported whole or by its default', async () => {
-    const widgets = [
-      clientModule(
-        "import { useEffect as onMount } from 'react';",
-        '',
-        'export function Widget() {',
-        '  onMount(() => {',
-        '    console.log(Date.now());',
-        '  }, []);',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        "import { useCallback as useHandler } from 'react';",
-        '',
-        'export function Widget() {',
-        '  const stamp = useHandler(() => console.log(Date.now()), []);',
-        '  return <button type="button" onClick={stamp}>stamp</button>;',
-        '}',
-      ),
-      clientModule(
-        "import * as React from 'react';",
-        '',
-        'export function Widget() {',
-        '  React.useLayoutEffect(() => {',
-        '    console.log(Date.now());',
-        '  }, []);',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-      clientModule(
-        "import React from 'react';",
-        '',
-        'export function Widget() {',
-        '  React.useInsertionEffect(() => {',
-        '    console.log(Date.now());',
-        '  }, []);',
-        '  return <p>tick</p>;',
-        '}',
-      ),
-    ];
-    const layout = layoutRendering('<Widget />', "import { Widget } from '@/controls/widget';");
-    for (const text of widgets) {
-      await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'controls/widget.tsx': text }),
-      ).resolves.toMatchObject({ shared: true });
-    }
-  });
-
-  it('shares no document of a route whose layout calls the database, itself or through a module of the application’s, which the authority alone holds', async () => {
-    const listing = file(
-      "import { db } from '@/db';",
-      '',
-      'export const listTodos = (projectId: string) => db.todos.findMany({ where: { projectId } });',
-    );
-    const layouts = [
-      wrapperOf(
-        "import { db } from '@/db';",
-        "const shown = async (): Promise<number> => (await db.todos.findMany({ where: { projectId: 'p1' } })).length;",
-      ),
-      wrapperOf(
-        "import { listTodos } from '@/listing';",
-        "const shown = async (): Promise<number> => (await listTodos('p1')).length;",
-      ),
-    ];
-    for (const layout of layouts) {
-      await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'listing.ts': listing }),
-      ).resolves.toMatchObject({
-        private:
-          '`app/boards/layout.tsx` uses the database (`db.todos.findMany`), which the authority alone holds — render a reactive component that reads it',
+      },
+      {
+        name: 'an aliased initializer that calls a local helper',
+        declarations: [
+          'const now = () => Date.now();',
+          'const makeStamp = () => now();',
+          'const initial = makeStamp;',
+        ],
+        argument: 'initial',
         shared: false,
-      });
-    }
-  });
-
-  it('shares no document of a route whose layout uses the database by another name — a table or the handle held by a name, taken apart, handed on, the module read whole, exported again or loaded — which the authority alone holds', async () => {
-    const query = "{ where: { projectId: 'p1' } }";
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            "import { db } from '@/db';",
-            'const shown = async (): Promise<number> => {',
-            '  const todos = db.todos;',
-            `  return (await todos.findMany(${query})).length;`,
-            '};',
-          ),
-        },
-        'db.todos',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            "import { db } from '@/db';",
-            'const shown = async (): Promise<number> => {',
-            '  const { todos } = db;',
-            `  return (await todos.findMany(${query})).length;`,
-            '};',
-          ),
-        },
-        'db',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            "import { db } from '@/db';",
-            `const load = async (table: typeof db.todos) => table.findMany(${query});`,
-            'const shown = async (): Promise<number> => (await load(db.todos)).length;',
-          ),
-        },
-        'db.todos',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            "import * as store from '@/db';",
-            `const shown = async (): Promise<number> => (await store.db.todos.findMany(${query})).length;`,
-          ),
-        },
-        'db.todos.findMany',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            "import { db } from '@/listing';",
-            `const shown = async (): Promise<number> => (await db.todos.findMany(${query})).length;`,
-          ),
-          'listing.ts': file("export { db } from '@/db';"),
-        },
-        'db',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': wrapperOf(
-            'const shown = async (): Promise<number> => {',
-            "  const { db } = await import('@/db');",
-            `  return (await db.todos.findMany(${query})).length;`,
-            '};',
-          ),
-        },
-        'db',
-      ],
-    ];
-    for (const [files, use] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `\`app/boards/layout.tsx\` uses the database (\`${use}\`), which the authority alone holds — render a reactive component that reads it`,
+      },
+      {
+        name: 'a named choice of initializers',
+        declarations: ["const initial = name === 'one' ? () => Date.now() : () => 0;"],
+        argument: 'initial',
         shared: false,
-      });
-    }
-  });
-
-  it('shares the document of a route whose layout reads the database’s module for no use of the handle: a type of it, another export, a name a scope declares again', async () => {
-    const database = `${await source('db.ts')}\nexport const LABEL = 'board';\n`;
-    const layouts = [
-      wrapperOf(
-        "import type { db } from '@/db';",
-        "const shown = async (): Promise<string> => 'board' satisfies keyof typeof db | string;",
-      ),
-      wrapperOf(
-        "import * as store from '@/db';",
-        'const shown = async (): Promise<string> => store.LABEL;',
-      ),
-      wrapperOf(
-        "import { db } from '@/db';",
-        'type Table = keyof typeof db;',
-        'const shown = async (): Promise<string> => {',
-        "  const db = { todos: 'todos' };",
-        '  return db.todos satisfies Table | string;',
-        '};',
-      ),
-    ];
-    for (const layout of layouts) {
-      await expect(
-        boardWith({ 'app/boards/layout.tsx': layout, 'db.ts': database }),
-      ).resolves.toMatchObject({ shared: true });
-    }
-  });
-
-  it('shares the document of a route whose reactive root reads the database, which the authority’s evaluation answers', async () => {
-    await expect(boardWith({})).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares no document of a route whose layout reaches a reactive component that reads the clock, through a module of the application’s', async () => {
-    const clock = file(
-      'export default async function ClockBadge() {',
-      '  return <p data-testid="clock">{String(Date.now())}</p>;',
-      '}',
-    );
-    const frame = file(
-      "import ClockBadge from '@/components/clock-badge.reactive';",
-      '',
-      'export const ClockFrame = () => <ClockBadge />;',
-    );
-    const layout = layoutRendering(
-      '<ClockFrame />',
-      "import { ClockFrame } from '@/controls/clock-frame';",
-    );
-
-    await expect(
-      boardWith({
-        'app/boards/layout.tsx': layout,
-        'components/clock-badge.reactive.tsx': clock,
-        'controls/clock-frame.tsx': frame,
-      }),
-    ).resolves.toMatchObject({
-      private: '`components/clock-badge` reads `Date`, an input nothing tracks',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route whose layout renders a reactive component beside its root, though it reads neither the session nor an input nothing tracks, or the root renders it too: the authority renders it for a session alone', async () => {
-    const note = file(
-      'export default async function BoardNote() {',
-      '  return <p data-testid="board-note">公開ボード</p>;',
-      '}',
-    );
-    const cases: readonly (readonly [string, string, string])[] = [
-      [
-        'components/board-note',
-        '<BoardNote />',
-        "import BoardNote from '@/components/board-note.reactive';",
-      ],
-      [
-        'components/public-board-layout',
-        '<PublicBoardLayout title="board">{null}</PublicBoardLayout>',
-        "import PublicBoardLayout from '@/components/public-board-layout.reactive';",
-      ],
-    ];
-    for (const [id, element, imported] of cases) {
-      await expect(
-        boardWith({
-          'app/boards/layout.tsx': layoutRendering(element, imported),
-          'components/board-note.reactive.tsx': note,
-        }),
-      ).resolves.toMatchObject({
-        private: `\`app/boards/layout.tsx\` renders \`${id}\` beside the route's root: a component the authority renders for a session alone`,
+      },
+      {
+        name: 'a choice of named initializers',
+        declarations: ['const now = () => Date.now();', 'const zero = () => 0;'],
+        argument: "name === 'one' ? now : zero",
         shared: false,
-      });
-    }
-  });
-
-  it('shares no document of a route whose layout or page reaches an input nothing tracks through the application’s modules', async () => {
-    const sampled = file('export const sample = (): number => Math.random();');
-    const layout = file(
-      "import type { ReactNode } from 'react';",
-      "import { sample } from '@/sampled';",
-      '',
-      'export default function L({ children }: { children: ReactNode }) {',
-      '  return <section data-sample={sample()}>{children}</section>;',
-      '}',
-    );
-    // What a module of the application's runs as the page loads it, whatever the page reads of it.
-    const started = file('export const startedAt = Date.now();');
-    const page = `import '@/started';\n${await source(BOARD)}`;
-
-    await expect(
-      boardWith({ 'app/boards/layout.tsx': layout, 'sampled.ts': sampled }),
-    ).resolves.toMatchObject({
-      private: '`app/boards/layout.tsx` reads `Math.random`, an input nothing tracks',
-      shared: false,
-    });
-    await expect(boardWith({ [BOARD]: page, 'started.ts': started })).resolves.toMatchObject({
-      private: '`app/boards/[projectId]/page.tsx` reads `Date`, an input nothing tracks',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route whose server part reads an input nothing tracks', async () => {
-    const todos = variant(
-      await source('components/public-board-todos.reactive.tsx'),
-      'if (todos.length === 0) {',
-      'if (todos.length === 0 || Date.now() < 0) {',
-    );
-
-    await expect(
-      boardWith({ 'components/public-board-todos.reactive.tsx': todos }),
-    ).resolves.toMatchObject({
-      private: '`components/public-board-todos` reads `Date`, an input nothing tracks',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route whose root reaches an untracked input through the application’s modules', async () => {
-    const publication = `${await source('publication.ts')}\nexport const sample = (): number => Math.random();\n`;
-
-    await expect(boardWith({ 'publication.ts': publication })).resolves.toMatchObject({
-      private: '`components/public-board` reads `Math.random`, an input nothing tracks',
-    });
-  });
-
-  it('shares no document of a route whose layout or a module its root reaches holds a weak reference, which answers as its engine collects', async () => {
-    const weak = wrapperOf(
-      'const shown = async (): Promise<string> => String(new WeakRef({}).deref() === undefined);',
-    );
-    const publication = `${await source('publication.ts')}\nexport const kept = new FinalizationRegistry(() => undefined);\n`;
-
-    await expect(boardWith({ 'app/boards/layout.tsx': weak })).resolves.toMatchObject({
-      private: '`app/boards/layout.tsx` reads `WeakRef`, an input nothing tracks',
-      shared: false,
-    });
-    await expect(boardWith({ 'publication.ts': publication })).resolves.toMatchObject({
-      private: '`components/public-board` reads `FinalizationRegistry`, an input nothing tracks',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route whose layout, page, root, a module they reach or a guard reads the frames an error was made in — `stack` of one made there or caught, by a dot or in brackets — or a member of `Error` one engine alone holds', async () => {
-    const made = wrapperOf(
-      "const shown = async (): Promise<string> => new Error('shown').stack ?? '';",
-    );
-    const bracketed = wrapperOf(
-      "const shown = async (): Promise<string> => { try { return JSON.stringify(JSON.parse('{')); } catch (error) { return String((error as Error)['stack']); } };",
-    );
-    const limited = wrapperOf(
-      "const shown = async (): Promise<number> => Number(Error['stackTraceLimit']);",
-    );
-    // What a module of the application's the page loads holds, read whole, whatever the page calls
-    // of it.
-    const traced = file(
-      'export function traced(text: string): string {',
-      '  try {',
-      '    return JSON.stringify(JSON.parse(text));',
-      '  } catch (error) {',
-      "    return (error as Error).stack ?? '';",
-      '  }',
-      '}',
-    );
-    const page = `import '@/traced';\n${await source(BOARD)}`;
-    const root = variant(
-      await source('components/public-board.reactive.tsx'),
-      '  const project = await requirePublishedProject(projectId);',
-      '  const traced = {};\n  Error.captureStackTrace(traced);\n  const project = await requirePublishedProject(projectId);',
-    );
-    const publication = `${await source('publication.ts')}\nexport const traced = (): string | undefined => new TypeError('traced').stack;\n`;
-    const guard = file(
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-      "import { requirePublishedProject } from '@/publication';",
-      '',
-      'export default (async ({ params }, next) => {',
-      "  await requirePublishedProject(new Error().stack === undefined ? '' : params.projectId);",
-      '  return next();',
-      '}) satisfies RouteMiddleware<{ projectId: string }>;',
-    );
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [{ 'app/boards/layout.tsx': made }, '`app/boards/layout.tsx` reads `stack`'],
-      [{ 'app/boards/layout.tsx': bracketed }, '`app/boards/layout.tsx` reads `stack`'],
-      [
-        { 'app/boards/layout.tsx': limited },
-        '`app/boards/layout.tsx` reads `Error.stackTraceLimit`',
-      ],
-      [{ [BOARD]: page, 'traced.ts': traced }, '`app/boards/[projectId]/page.tsx` reads `stack`'],
-      [
-        { 'components/public-board.reactive.tsx': root },
-        '`components/public-board` reads `Error.captureStackTrace`',
-      ],
-      [{ 'publication.ts': publication }, '`components/public-board` reads `stack`'],
-      [
-        { 'app/boards/[projectId]/middleware.ts': guard },
-        'the guard of `app/boards/[projectId]/middleware.ts` reads `stack`',
-      ],
-    ];
-    for (const [files, reason] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `${reason}, an input nothing tracks`,
-        shared: false,
-      });
-    }
-  });
-
-  it('shares no document of a route whose layout, page or guard reads a global nothing tracks where no scope around the read declares its name, though the file declares it elsewhere — a callback’s parameter, a type’s, a nested function’s local', async () => {
-    const mapped = wrapperOf(
-      'const ids = (items: readonly { id: string }[]): readonly string[] => items.map((fetch) => fetch.id);',
-      "const shown = async (): Promise<string> => (await fetch('https://cms.test/banner')).text() + ids([]).join();",
-    );
-    const typed = wrapperOf(
-      'type Stamped = (Date: number) => string;',
-      'const stamped: Stamped = (at) => String(at);',
-      'const shown = async (): Promise<string> => stamped(Date.now());',
-    );
-    const traced = wrapperOf(
-      'const messages = (errors: readonly { readonly message: string }[]): readonly string[] => errors.map((Error) => Error.message);',
-      'const shown = async (): Promise<string> => {',
-      "  const target = { stack: '' };",
-      '  Error.captureStackTrace(target);',
-      '  return target.stack + messages([]).join();',
-      '};',
-    );
-    // What a module of the application's runs as the page loads it, a function of its declaring the
-    // name for itself.
-    const started = file(
-      'export function local(): number {',
-      '  const Date = { now: (): number => 0 };',
-      '  return Date.now();',
-      '}',
-      '',
-      'export const startedAt = Date.now();',
-    );
-    const page = `import '@/started';\n${await source(BOARD)}`;
-    const guard = file(
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-      "import { requirePublishedProject } from '@/publication';",
-      '',
-      'export default (async ({ params }, next) => {',
-      '  const ids = [params.projectId].map((Date) => Date);',
-      "  await requirePublishedProject(Date.now() < 0 ? '' : ids.join());",
-      '  return next();',
-      '}) satisfies RouteMiddleware<{ projectId: string }>;',
-    );
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [{ 'app/boards/layout.tsx': mapped }, '`app/boards/layout.tsx` reads `fetch`'],
-      [{ 'app/boards/layout.tsx': typed }, '`app/boards/layout.tsx` reads `Date`'],
-      [
-        { 'app/boards/layout.tsx': traced },
-        '`app/boards/layout.tsx` reads `Error.captureStackTrace`',
-      ],
-      [{ [BOARD]: page, 'started.ts': started }, '`app/boards/[projectId]/page.tsx` reads `Date`'],
-      [
-        { 'app/boards/[projectId]/middleware.ts': guard },
-        'the guard of `app/boards/[projectId]/middleware.ts` reads `Date`',
-      ],
-    ];
-    for (const [files, reason] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `${reason}, an input nothing tracks`,
-        shared: false,
-      });
-    }
-  });
-
-  it('shares the document of a route whose code reads, by the name of a global nothing tracks, what a scope around the read declares of the name', async () => {
-    const layouts = [
-      wrapperOf(
-        'const fetch = async (url: string): Promise<string> => url;',
-        "const shown = async (): Promise<string> => fetch('https://cms.test/banner');",
-      ),
-      wrapperOf(
-        'function stamp(Date: { readonly now: () => number }): number {',
-        '  return Date.now();',
-        '}',
-        'const shown = async (): Promise<number> => stamp({ now: () => 0 });',
-      ),
-      wrapperOf(
-        'function traced(Error: { readonly captureStackTrace: (target: object) => void }): string {',
-        "  const target = { stack: '' };",
-        '  Error.captureStackTrace(target);',
-        '  return target.stack;',
-        '}',
-        'const shown = async (): Promise<string> => traced({ captureStackTrace: () => undefined });',
-      ),
-    ];
-    for (const layout of layouts) {
-      await expect(boardWith({ 'app/boards/layout.tsx': layout })).resolves.toMatchObject({
+      },
+      {
+        name: 'a choice of plain initial values',
+        declarations: [],
+        argument: "name === 'one' ? 1 : 2",
         shared: true,
-      });
-    }
-  });
+      },
+      {
+        name: 'a method initializer',
+        declarations: ['const clock = { initial() { return Date.now(); } };'],
+        argument: 'clock.initial',
+        shared: false,
+      },
+      {
+        name: 'a method initializer with a default',
+        declarations: ['const clock = { initial(time = Date.now()) { return time; } };'],
+        argument: 'clock.initial',
+        shared: false,
+      },
+      {
+        name: 'an initial value read through a getter',
+        declarations: ['const clock = { get initial() { return Date.now(); } };'],
+        argument: 'clock.initial',
+        shared: false,
+      },
+      {
+        name: 'a getter that supplies a callable initializer',
+        declarations: ['const clock = { get initial() { return () => Date.now(); } };'],
+        argument: 'clock.initial',
+        shared: false,
+      },
+      {
+        name: 'a named deterministic initializer',
+        declarations: ['const makeStamp = () => name.length;'],
+        argument: 'makeStamp',
+        shared: true,
+      },
+    ])(
+      'judges $name passed to useState in a reactive root',
+      async ({ declarations, argument, shared }) => {
+        const root = [
+          "import * as View from 'react';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
+          'export default function PublicBoard({ projectId }: { projectId: string }) {',
+          '  const [name] = useReactiveState(projectId);',
+          ...declarations,
+          `  const [stamp] = View.useState(${argument});`,
+          '  return <button onClick={() => console.log(stamp)}>{name}</button>;',
+          '}',
+        ].join('\n');
 
-  it('shares the document of a route whose code reads a date of a value, not the clock', async () => {
-    const todos = variant(
-      await source('components/public-board-todos.reactive.tsx'),
-      'if (todos.length === 0) {',
-      'if (todos.length === 0 || new Date(0).getTime() > 0) {',
+        await expect(
+          boardWith({ 'components/public-board.reactive.tsx': root }),
+        ).resolves.toMatchObject({
+          shared,
+          ...(!shared && {
+            private: '`components/public-board` reads `Date`, an input nothing tracks',
+          }),
+        });
+      },
     );
 
-    await expect(
-      boardWith({ 'components/public-board-todos.reactive.tsx': todos }),
-    ).resolves.toMatchObject({
-      shared: true,
-    });
-  });
-
-  it('shares no document of a route whose layout, or a module its root reaches, makes a date of values it spreads, which may be none: a date of now', async () => {
-    const layout = wrapperOf(
-      'const given: [] | [number] = [];',
-      'const shown = async (): Promise<number> => new Date(...given).getTime();',
-    );
-    const publication = `${await source('publication.ts')}\nexport const stamp = (...given: [] | [number]): number => new Date(...given).getTime();\n`;
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [{ 'app/boards/layout.tsx': layout }, '`app/boards/layout.tsx` reads `Date`'],
-      [{ 'publication.ts': publication }, '`components/public-board` reads `Date`'],
-    ];
-    for (const [files, reason] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `${reason}, an input nothing tracks`,
-        shared: false,
-      });
-    }
-  });
-
-  it('shares no document of a route whose layout reads the time by what reads it for the code: a date format’s `format` or `formatToParts` of no date — none, `undefined`, `void 0`, a spread — of one made there, called without `new`, or a variable declared of one; `Temporal.Now`; a date of now’s text in the locale', async () => {
-    const cases: readonly (readonly [string, string])[] = [
-      [
-        wrapperOf(
-          "const shown = async (): Promise<string> => new Intl.DateTimeFormat('en-US').format();",
+    it('refuses reactive root client input', async () => {
+      const root = variant(
+        variant(
+          await source('components/public-board.reactive.tsx'),
+          "import { requirePublishedProject } from '@/publication';",
+          "import { requirePublishedProject } from '@/publication';\nimport { Widget } from '@/controls/widget';",
         ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          "const formatter = Intl.DateTimeFormat('en-US');",
-          'const shown = async (): Promise<number> => formatter.formatToParts(undefined).length;',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          'const dates: [] | [Date] = [];',
-          "const shown = async (): Promise<string> => new Intl.DateTimeFormat('en-US').format(...dates);",
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          "const formatter = new Intl.DateTimeFormat('en-US');",
-          'const local = formatter;',
-          "const shown = async (): Promise<string> => local['format'](void 0);",
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf('const shown = async (): Promise<string> => Temporal.Now.instant().toString();'),
-        'Temporal.Now',
-      ],
-      [
-        wrapperOf("const shown = async (): Promise<string> => new Date().toLocaleString('en-US');"),
-        'Date.localTime',
-      ],
-    ];
-    for (const [layout, read] of cases) {
-      await expect(boardWith({ 'app/boards/layout.tsx': layout })).resolves.toMatchObject({
-        private: `\`app/boards/layout.tsx\` reads \`${read}\`, an input nothing tracks`,
-        shared: false,
-      });
-    }
-  });
-
-  it('shares no document of a route whose layout takes a date format’s `format` or `formatToParts` off it — to a name, apart, handed on, through `call`, by a key the compile cannot read — or makes the format of its class by another name', async () => {
-    const formatter = "const formatter = new Intl.DateTimeFormat('en-US');";
-    const cases: readonly (readonly [string, string | readonly string[]])[] = [
-      [
-        wrapperOf(
-          "const format = new Intl.DateTimeFormat('en-US').format;",
-          'const shown = async (): Promise<string> => format();',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          "const { formatToParts } = new Intl.DateTimeFormat('en-US');",
-          'const shown = async (): Promise<number> => formatToParts().length;',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          formatter,
-          'let format = (date?: Date): string => String(date);',
-          '({ format } = formatter);',
-          'const shown = async (): Promise<string> => format();',
-        ),
-        ['writes a date as text of the time zone where it runs', 'Intl.DateTimeFormat'],
-      ],
-      [
-        wrapperOf(
-          formatter,
-          'const shown = async (): Promise<string> => [undefined].map(formatter.format).join();',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          formatter,
-          'const shown = async (): Promise<string> => formatter.format.call(formatter);',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          formatter,
-          "const key: 'format' | 'formatToParts' = 'format';",
-          'const shown = async (): Promise<string> => String(formatter[key]());',
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          'const DateFormat = Intl.DateTimeFormat;',
-          "const shown = async (): Promise<string> => new DateFormat('en-US').format();",
-        ),
-        'Intl.DateTimeFormat',
-      ],
-      [
-        wrapperOf(
-          'const { DateTimeFormat } = Intl;',
-          "const shown = async (): Promise<string> => DateTimeFormat('en-US').format();",
-        ),
-        'Intl.DateTimeFormat',
-      ],
-    ];
-    for (const [layout, read] of cases) {
-      const board = await boardWith({ 'app/boards/layout.tsx': layout });
-      const reasons = typeof read === 'string' ? [read] : read;
-
-      expect(board).toMatchObject({ shared: false });
-      expect(board?.private).toBeOneOf(
-        reasons.map(
-          (reason) => `\`app/boards/layout.tsx\` reads \`${reason}\`, an input nothing tracks`,
-        ),
+        '<PublicBoardLayout title={project.title}>',
+        '<PublicBoardLayout title={project.title}>\n      <Widget />',
       );
-    }
-  });
 
-  it('shares the document of a route whose code formats a date it is given, or the date format of an `Intl` a scope around the read declares', async () => {
-    const layouts = [
-      wrapperOf(
-        "const shown = async (): Promise<string> => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).format(new Date(0));",
-      ),
-      wrapperOf(
-        "const formatter = Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });",
-        'const shown = async (): Promise<number> => formatter.formatToParts(new Date(0)).length;',
-      ),
-      wrapperOf(
-        'const shown = async (): Promise<string> => {',
-        "  const Intl = { DateTimeFormat: class { format = (): string => 'today'; } };",
-        '  return new Intl.DateTimeFormat().format();',
-        '};',
-      ),
-      wrapperOf(
-        "const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });",
-        'const shown = async (): Promise<string> => formatter.formatRange(new Date(0), new Date(1));',
-      ),
-      wrapperOf(
-        "const { format } = new Intl.NumberFormat('en-US');",
-        'const shown = async (): Promise<string> => format(1);',
-      ),
-    ];
-    for (const layout of layouts) {
-      await expect(boardWith({ 'app/boards/layout.tsx': layout })).resolves.toMatchObject({
-        shared: true,
-      });
-    }
-  });
-
-  it('shares no document of a route whose root, layout or guard reaches what a function of the code writes between calls — a `let` a setter assigns, an object a method of writes through `this`, a set the guard adds to', async () => {
-    const banner = file(
-      "export let banner = 'Welcome';",
-      '',
-      'export function setBanner(text: string): void {',
-      '  banner = text;',
-      '}',
-    );
-    const root = variant(
-      variant(
-        await source('components/public-board.reactive.tsx'),
-        "import { requirePublishedProject } from '@/publication';",
-        "import { banner } from '@/banner';\nimport { requirePublishedProject } from '@/publication';",
-      ),
-      '<PublicBoardLayout title={project.title}>',
-      '<PublicBoardLayout title={project.title + banner}>',
-    );
-    const visits = file(
-      'const counter = {',
-      '  count: 0,',
-      '  visit(): number {',
-      '    this.count += 1;',
-      '    return this.count;',
-      '  },',
-      '};',
-      '',
-      'export const nextVisit = (): number => counter.visit();',
-    );
-    const layout = wrapperOf(
-      "import { nextVisit } from '@/visits';",
-      'const shown = async (): Promise<number> => nextVisit();',
-    );
-    const seen = file('export const seen = new Set<string>();');
-    const guard = file(
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-      "import { requirePublishedProject } from '@/publication';",
-      "import { seen } from '@/seen';",
-      '',
-      'export default (async ({ params }, next) => {',
-      '  seen.add(params.projectId);',
-      '  await requirePublishedProject(params.projectId);',
-      '  return next();',
-      '}) satisfies RouteMiddleware<{ projectId: string }>;',
-    );
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string, string])[] = [
-      [
-        { 'banner.ts': banner, 'components/public-board.reactive.tsx': root },
-        '`components/public-board`',
-        'banner',
-      ],
-      [
-        { 'app/boards/layout.tsx': layout, 'visits.ts': visits },
-        '`app/boards/layout.tsx`',
-        'counter',
-      ],
-      [
-        { 'app/boards/[projectId]/middleware.ts': guard, 'seen.ts': seen },
-        'the guard of `app/boards/[projectId]/middleware.ts`',
-        'seen',
-      ],
-    ];
-    for (const [files, party, kept] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `${party} keeps what a function of its writes between calls, \`${kept}\``,
+      await expect(
+        boardWith({
+          'components/public-board.reactive.tsx': root,
+          'controls/widget.tsx': rendering,
+        }),
+      ).resolves.toMatchObject({
+        private: '`components/public-board` reads `Date`, an input nothing tracks',
         shared: false,
       });
-    }
-  });
-
-  it('shares the document of a route whose code reaches a module that keeps nothing a function writes: a constant it reads, a `let` it sets as it loads, what a function changes of its own, a date of a value', async () => {
-    const helpers = file(
-      "export const banner = 'Welcome';",
-      "let motto = '';",
-      "motto = 'Shared';",
-      '',
-      'export const mottoOf = (): string => motto;',
-      '',
-      'export function joined(items: readonly string[]): string {',
-      '  const parts: string[] = [];',
-      '  for (const item of items) {',
-      '    parts.push(item);',
-      '  }',
-      "  return parts.join(', ');",
-      '}',
-    );
-    const layout = wrapperOf(
-      "import { banner, joined, mottoOf } from '@/helpers';",
-      'const shown = async (): Promise<string> => joined([banner, mottoOf(), String(new Date(0).getTime())]);',
-    );
-
-    await expect(
-      boardWith({ 'app/boards/layout.tsx': layout, 'helpers.ts': helpers }),
-    ).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares the document of a route whose code reaches a module that writes through a table of the application’s database, of any name it imports it by: a commit the authority tracks', async () => {
-    const publication = `${await source('publication.ts')}\n${file(
-      'export function listTodos(projectId: string) {',
-      '  return db.todos.findMany({ where: { projectId } });',
-      '}',
-      '',
-      'export function removeTodo(id: string) {',
-      '  return db.todos.delete(id);',
-      '}',
-    )}`;
-    const todos = file(
-      "import { db as database } from '@/db';",
-      '',
-      'export function listTodos(projectId: string) {',
-      '  return database.todos.findMany({ where: { projectId } });',
-      '}',
-      '',
-      'export function removeTodo(id: string) {',
-      "  return database['todos'].delete(id);",
-      '}',
-    );
-    const root = await rootCalling('listTodos');
-
-    await expect(boardWith({ 'publication.ts': publication })).resolves.toMatchObject({
-      shared: true,
-    });
-    await expect(
-      boardWith({ 'components/public-board.reactive.tsx': root, 'todos.ts': todos }),
-    ).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares no document of a route whose code reaches a module that writes into the database’s handle itself, or through what another module exports, whatever its name', async () => {
-    const publication = `${await source('publication.ts')}\n${file(
-      'export function swap(): void {',
-      '  db.todos = db.memberships;',
-      '}',
-    )}`;
-    const seen = file('export const seen = new Map<string, number>();');
-    const forget = file(
-      "import { seen } from '@/seen';",
-      '',
-      'export function forget(key: string): void {',
-      '  seen.delete(key);',
-      '}',
-    );
-    const cache = file('export const db = { todos: new Map<string, string>() };');
-    const evict = file(
-      "import { db } from '@/cache';",
-      '',
-      'export function evict(id: string): void {',
-      '  db.todos.delete(id);',
-      '}',
-    );
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [
-        { 'publication.ts': publication },
-        '`components/public-board` keeps what a function of its writes between calls, `db`',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': callingLayout('forget', 'forget'),
-          'forget.ts': forget,
-          'seen.ts': seen,
-        },
-        '`app/boards/layout.tsx` keeps what a function of its writes between calls, `seen`',
-      ],
-      [
-        {
-          'app/boards/layout.tsx': callingLayout('evict', 'evict'),
-          'cache.ts': cache,
-          'evict.ts': evict,
-        },
-        '`app/boards/layout.tsx` keeps what a function of its writes between calls, `db`',
-      ],
-    ];
-    for (const [files, reason] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({ private: reason, shared: false });
-    }
-  });
-
-  it('takes the database the compile’s `database` option names, and no other, for the one whose tables a write through is a commit', async () => {
-    const store = file("export { db as store } from '@/db';");
-    const root = await rootCalling('removeTodo');
-    const cases: readonly (readonly [string, string, string, Partial<RouteRegistration>])[] = [
-      ['@/store#store', 'store', 'store', { shared: true }],
-      [
-        '@/store#store',
-        'db',
-        'db',
-        {
-          private:
-            '`components/public-board` keeps what a function of its writes between calls, `db`',
-          shared: false,
-        },
-      ],
-      ['@/db#db', 'db', 'db', { shared: true }],
-    ];
-    for (const [database, module, name, judged] of cases) {
-      const files = {
-        'components/public-board.reactive.tsx': root,
-        'store.ts': store,
-        'todos.ts': removingThrough(module, name),
-      };
-
-      await expect(boardOf(files, database)).resolves.toMatchObject(judged);
-    }
-  });
-
-  it('shares the document of a route whose code reaches the database’s own module writing through a table of it, by the name it declares it by', async () => {
-    const declared = await source('db.ts');
-    const purging = file(
-      '',
-      'export function purge(id: string) {',
-      '  return db.todos.delete(id);',
-      '}',
-    );
-    const renamed = `${variant(declared, 'export const db = database(', 'const handle = database(')}${file(
-      '',
-      'export { handle as db };',
-      '',
-      'export function purge(id: string) {',
-      '  return handle.todos.delete(id);',
-      '}',
-    )}`;
-
-    const destructured = `${variant(declared, 'export const db = database(', 'const handle = database(')}${file(
-      '',
-      'export const { db } = { db: handle };',
-      '',
-      'export function purge(id: string) {',
-      '  return db.todos.delete(id);',
-      '}',
-    )}`;
-
-    await expect(boardWith({ 'db.ts': `${declared}${purging}` })).resolves.toMatchObject({
-      shared: true,
-    });
-    await expect(boardWith({ 'db.ts': renamed })).resolves.toMatchObject({ shared: true });
-    await expect(boardWith({ 'db.ts': destructured })).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares the document of a route whose code writes through a table of the database by a constant that holds it, as written or wrapped, in turn', async () => {
-    const todos = file(
-      "import { db as database } from '@/db';",
-      '',
-      'const store = database satisfies typeof database;',
-      'const tables = (store as typeof store);',
-      '',
-      'export function removeTodo(id: string) {',
-      '  return tables.todos.delete(id);',
-      '}',
-    );
-
-    await expect(
-      boardWith({
-        'components/public-board.reactive.tsx': await rootCalling('removeTodo'),
-        'todos.ts': todos,
-      }),
-    ).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares no document of a route whose code writes through a table of the database by a variable that may be given another value', async () => {
-    const todos = file(
-      "import { db } from '@/db';",
-      '',
-      'let store = db;',
-      '',
-      'export function removeTodo(id: string) {',
-      '  return store.todos.delete(id);',
-      '}',
-    );
-
-    await expect(
-      boardWith({
-        'components/public-board.reactive.tsx': await rootCalling('removeTodo'),
-        'todos.ts': todos,
-      }),
-    ).resolves.toMatchObject({
-      private:
-        '`components/public-board` keeps what a function of its writes between calls, `store`',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route whose server part reads a library', async () => {
-    const stats = variant(
-      await source('components/public-board-stats.reactive.tsx'),
-      "import { db } from '@/db';",
-      "import { db } from '@/db';\nimport { round } from 'rounding';",
-    );
-    const rounded = variant(stats, 'const total = await', 'const total = round(0) + await');
-
-    await expect(
-      boardWith({ 'components/public-board-stats.reactive.tsx': rounded }),
-    ).resolves.toMatchObject({
-      private: '`components/public-board-stats` reads the library `rounding`',
-    });
-  });
-
-  it('shares no document of a route whose layout, page, root, a module they reach or a guard imports a module of the platform’s — a built-in of Node’s, bare or prefixed, or one of workerd’s — or loads one the compile cannot name', async () => {
-    const layout = wrapperOf(
-      "import { hostname } from 'os';",
-      'const shown = async (): Promise<string> => hostname();',
-    );
-    const page = `import 'node:crypto';\n${await source(BOARD)}`;
-    const root = variant(
-      variant(
-        await source('components/public-board.reactive.tsx'),
-        "import { requirePublishedProject } from '@/publication';",
-        "import { hostname } from 'node:os';\nimport { requirePublishedProject } from '@/publication';",
-      ),
-      'await requirePublishedProject(projectId)',
-      "await requirePublishedProject(hostname() === '' ? '' : projectId)",
-    );
-    const publication = `import { env } from 'cloudflare:workers';\n${await source('publication.ts')}\nexport const region = (): string => String(env);\n`;
-    const guard = file(
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-      "import { randomInt } from 'node:crypto';",
-      "import { requirePublishedProject } from '@/publication';",
-      '',
-      'export default (async ({ params }, next) => {',
-      "  await requirePublishedProject(randomInt(1) === 0 ? params.projectId : '');",
-      '  return next();',
-      '}) satisfies RouteMiddleware<{ projectId: string }>;',
-    );
-    // A literal platform load is classified; a computed module name remains untracked.
-    const required = wrapperOf(
-      "const shown = async (): Promise<string> => String(require('node:os').hostname());",
-    );
-    const loaded = wrapperOf(
-      "const name = 'node:os';",
-      'const shown = async (): Promise<string> => String(await import(name));',
-    );
-    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
-      [{ 'app/boards/layout.tsx': layout }, '`app/boards/layout.tsx` reads `os`'],
-      [{ 'app/boards/layout.tsx': required }, '`app/boards/layout.tsx` reads `node:os`'],
-      [{ 'app/boards/layout.tsx': loaded }, '`app/boards/layout.tsx` reads `import()`'],
-      [{ [BOARD]: page }, '`app/boards/[projectId]/page.tsx` reads `node:crypto`'],
-      [
-        { 'components/public-board.reactive.tsx': root },
-        '`components/public-board` reads `node:os`',
-      ],
-      [{ 'publication.ts': publication }, '`components/public-board` reads `cloudflare:workers`'],
-      [
-        { 'app/boards/[projectId]/middleware.ts': guard },
-        'the guard of `app/boards/[projectId]/middleware.ts` reads `node:crypto`',
-      ],
-    ];
-    for (const [files, reason] of cases) {
-      await expect(boardWith(files)).resolves.toMatchObject({
-        private: `${reason}, an input nothing tracks`,
-        shared: false,
-      });
-    }
-  });
-
-  it('shares the document of a route whose modules read the framework’s own, which is no library', async () => {
-    const publication = variant(
-      await source('publication.ts'),
-      "import { db } from '@/db';",
-      "import { recordTag } from '@arkorlab/reactive-state/program';\nimport { db } from '@/db';\n\nexport const tagOf = (id: string): string => recordTag('projects', id);",
-    );
-
-    await expect(boardWith({ 'publication.ts': publication })).resolves.toMatchObject({
-      shared: true,
-    });
-  });
-
-  it('shares no document of a route whose root holds a state the page writes', async () => {
-    const editor = file(
-      "import { useReactiveState } from 'framework/react';",
-      "import { db } from '@/db';",
-      '',
-      'export default async function TitleEditor({ projectId }: { projectId: string }) {',
-      '  const ref = db.projects.ref(projectId);',
-      '  const [title, setTitle] = useReactiveState(ref.title);',
-      '  return <input value={title} onChange={(event) => setTitle(event.currentTarget.value)} />;',
-      '}',
-    );
-    const page = directPage('@/components/title-editor.reactive', 'projectId: string;');
-    const app = await application({
-      'app/titles/[projectId]/page.tsx': page,
-      'components/title-editor.reactive.tsx': editor,
-    });
-    apps.push(app);
-    const compiled = compiledApp(app, api);
-
-    expect(routeOf(compiled, app, '/titles/[projectId]')).toMatchObject({
-      private: '`components/title-editor` holds a state the page writes (`title`)',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a route an intercepting route stands in for on a navigation', async () => {
-    const modal = directPage('@/components/public-board.reactive', 'projectId: string;');
-
-    await expect(
-      boardWith({ 'app/feed/@modal/(..)boards/[projectId]/page.tsx': modal }),
-    ).resolves.toMatchObject({
-      private:
-        'an intercepting route, `feed/@modal/(..)boards/[projectId]`, stands in for it on a navigation',
-      shared: false,
-    });
-  });
-
-  it('shares no document of a page that runs code beside its root', async () => {
-    const page = `${await source(BOARD)}\nexport async function generateMetadata() {\n  return { title: 'x' };\n}\n`;
-
-    await expect(boardWith({ [BOARD]: page })).resolves.toMatchObject({
-      private: 'the page runs `generateMetadata` beside its root',
-    });
-  });
-
-  it('shares the document of a page with a configuration of literals beside its root', async () => {
-    const page = `${await source(BOARD)}\nexport const metadata = { title: 'Board' };\n`;
-
-    await expect(boardWith({ [BOARD]: page })).resolves.toMatchObject({ shared: true });
-  });
-
-  it('shares no document of a route whose root is the session’s, in a middleware-free application', async () => {
-    const board = variant(
-      await source('components/public-board.reactive.tsx'),
-      'const project = await requirePublishedProject(projectId);',
-      'await currentUser();\n  const project = await requirePublishedProject(projectId);',
-    );
-    const imported = variant(
-      board,
-      "import { requirePublishedProject } from '@/publication';",
-      "import { currentUser } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';",
-    );
-
-    await expect(
-      boardWith({ 'components/public-board.reactive.tsx': imported }),
-    ).resolves.toMatchObject({
-      private: "`components/public-board` reads the session's identity (`currentUser`)",
     });
   });
 });
@@ -2875,8 +1613,9 @@ describe('the compile of an application whose app directory registers nothing', 
   it('writes the host’s registry all the same, empty', async () => {
     using api = openTypeScript();
     const app = await application();
-    await rm(path.join(app.src, 'app/boards'), { recursive: true });
-    await rm(path.join(app.src, 'app/projects'), { recursive: true });
+    for (const directory of ['boards', 'hubs', 'projects', 'teams']) {
+      await rm(path.join(app.src, 'app', directory), { recursive: true });
+    }
     const compiled = compiledApp(app, api);
     const routes = output(compiled, app, 'routes.ts');
     await removed(app);

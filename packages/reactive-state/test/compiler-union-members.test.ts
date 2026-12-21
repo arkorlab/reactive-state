@@ -42,7 +42,7 @@ describe('union-typed list item members', () => {
       'types/union-other.ts':
         'type Id=boolean;export interface ExternalPending{id:Id}export interface ExternalNumber{id:number}',
       'components/union-members.reactive.tsx': [
-        "import {useReactiveState} from 'framework/react';",
+        "import {useReactiveState} from '@arkorlab/reactive-state';",
         "import type {Panel} from '@/types/union-members';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function UnionMembers({projectId,first}:{projectId:string;first:readonly Panel[]}){',

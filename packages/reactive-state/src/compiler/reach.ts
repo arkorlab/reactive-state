@@ -1,132 +1,55 @@
-import { isBuiltin } from 'node:module';
-import path from 'node:path';
+import { type Expression, type Identifier, type Node, type SourceFile } from 'typescript/ast';
 
+import { ApplicationModules, ApplicationUses } from './application-modules.ts';
+import { asEvaluated, asRendered, libraryFact } from './builders.ts';
 import {
-  type ExportDeclaration,
-  type ImportDeclaration,
-  isCallExpression,
-  isDecorator,
-  isExportDeclaration,
-  isExternalModuleReference,
-  isImportDeclaration,
-  isImportEqualsDeclaration,
-  isNamedExports,
-  isNamespaceImport,
-  isParameterDeclaration,
-  isSourceFile,
-  isStringLiteral,
-  type Node,
-  type SourceFile,
-  SyntaxKind,
-} from 'typescript/ast';
-
-import { unwrapped } from './bounded.ts';
-import { browserOnlyIn } from './browser-only.ts';
-import { globalPathOf } from './code-globals.ts';
-import {
-  callsTable,
+  callsMethodOf,
   type DatabaseExport,
-  databaseNames,
   databaseUseIn,
+  readsTopLevel,
 } from './database-handle.ts';
+import { firstIn } from './first-runs.ts';
+import { importedFacts } from './imported-facts.ts';
 import type { ImportBinding } from './imports.ts';
-import { literalSpecifier } from './load-specifiers.ts';
+import { rootOf } from './kept-code.ts';
+import { keptFactOf } from './kept-reason.ts';
+import type { KnownKind, KnownModule } from './known-exports.ts';
+import { installedRefusal, kindOf, knownOf, type PackagePlace } from './known-reads.ts';
+import { unnamedLoadIn } from './load-specifiers.ts';
+import { documentsOf } from './module-sorts.ts';
+import { isLibrary, isPlatformModule } from './module-specifiers.ts';
+import { documentStateIn, stateAmong } from './module-state.ts';
 import type { ModuleKind, Modules } from './modules.ts';
-import { runsAsGiven } from './runs-as-given.ts';
-import { keptMethodWrite, keptWrite } from './settled.ts';
+import { namedFirst } from './named-writes.ts';
+import {
+  type Called,
+  type ChildFacts,
+  type Facts,
+  type KeptFact,
+  type LibraryRead,
+  mergedFacts,
+  renderTimeOf,
+  requestOf,
+} from './reach-facts.ts';
+import type { Edge, Readings, SharingSession, Within, Written } from './readings.ts';
 import { isScript } from './typescript.ts';
-import { firstIn, untrackedAt } from './untracked-reads.ts';
-import { useOf } from './uses.ts';
 
 /**
  * What a route's document would take from somewhere other than its params and the database the
  * authority tracks, read off the application's code by its syntax: the session's identity, an input
  * nothing tracks — the clock, randomness, the network, the frames an error is made in — what a
- * function of the code keeps between calls, a library, the request itself. A module of the
- * application's is read whole, and every module of the application's it imports at run time with
- * it, as far as `follow` lets: conservative, as a route is shared only where none of it is found,
- * and the authority's own check at run time stands behind it.
+ * function of the code keeps between calls, a library — but, in what the authority evaluates,
+ * Drizzle's builders (`builders.ts`) — the request itself. A module of the application's is read
+ * whole, and every module of the application's it imports at run time with it, as far as `follow`
+ * lets: conservative, as a route is shared only where none of it is found, and the authority's own
+ * check at run time stands behind it.
  */
-
-/** What was found, each the first of its kind: what a route's `private` reason names. */
-export interface Facts {
-  /** An identity API the code reaches: `requireUser`, `currentUser`. */
-  readonly identity?: string;
-  /**
-   * A global the code reads that nothing tracks — `Date`, `crypto`, `fetch` — the frames of an
-   * error it reads (`stack`, `Error.captureStackTrace`), a module of the platform's it imports
-   * (`node:crypto`, `os`, `cloudflare:workers`), or one it loads by a name it computes
-   * (`import()`), which the compile cannot classify.
-   */
-  readonly untracked?: string;
-  /**
-   * A name the code holds once, as a module loads, that a function of its writes each time it is
-   * called — `banner` of `let banner` a setter assigns, a `Map` it `.set()`s, an object a method of
-   * writes through `this` (`keptWrite`, `settled.ts`): what it keeps between calls, which no commit
-   * announces the change of — but the application's database, a write through a table of which is
-   * a commit (`callsTable`).
-   */
-  readonly kept?: string;
-  /**
-   * A use of the application's database a page, or what renders around it, reaches — a call,
-   * `db.todos.findMany`, or a table or the handle held by another name or handed on, `db.todos`
-   * (`databaseUseIn`) — which only the authority's evaluation answers, and Next.js's render of the
-   * page throws for: none of a component's or a guard's, which the authority runs.
-   */
-  readonly database?: string;
-  /** A library the code imports. */
-  readonly library?: string;
-  /** What reads the request: `next/headers`, `connection`. */
-  readonly request?: string;
-  /**
-   * What reads the request's query as a part renders — `useSearchParams`, which a Client Component
-   * reads as the server renders it as well as in the browser — wherever in the code a page renders.
-   */
-  readonly query?: string;
-}
-
-/** The framework's module whose identity APIs a component or a guard reads the session by. */
-const SERVER = '@arkorlab/reactive-state/server';
-
-/** The identity APIs: each reads the session, whatever it answers. */
-const IDENTITY: ReadonlySet<string> = new Set(['currentUser', 'requireUser']);
-
-/** What a module loaded by a name the code computes is said to read (`loadsUnnamed`). */
-const UNNAMED_LOAD = 'import()';
-
-/** The framework's own modules, whose reads the authority tracks: no library of the application's. */
-const FRAMEWORK = /^(?:@arkorlab\/reactive-state(?:\/|$)|framework\/)/u;
-
-/** Whether `specifier`, a module of no file of the application's of `kind`, is a library. */
-function isLibrary(specifier: string, kind: ModuleKind): boolean {
-  return kind === 'package' && !FRAMEWORK.test(specifier);
-}
-
-/** A specifier of a scheme, a platform's own: `node:os`, `cloudflare:workers`. */
-const SCHEMED = /^[a-z][\d+.a-z-]*:/iu;
 
 /**
- * Whether `specifier`, a module of no file of the application's, is the platform's own, of no
- * package: a built-in of Node's, bare or prefixed, as Node's own list has it (`isBuiltin`:
- * `crypto`, `node:os`, `perf_hooks`), or a module of another scheme the compile cannot read
- * (`cloudflare:workers`). What it answers is an input nothing tracks, as `Date`'s and `fetch`'s are
- * — the clock, randomness, the host, its files, its environment — whatever of it the code reads.
+ * Which modules of the application a read follows, by what each is to the compile — and, of an
+ * operation's module, by whether its importer may call it (`closed-operations.ts`).
  */
-function isPlatformModule(specifier: string): boolean {
-  return isBuiltin(specifier) || SCHEMED.test(specifier);
-}
-
-/** What reads the request in Next.js: the module of `cookies()` and `headers()`, and `connection()`. */
-const HEADERS = 'next/headers';
-const NEXT_SERVER = 'next/server';
-const CONNECTION = 'connection';
-/** Next.js's modules of `useSearchParams`, which reads the request's query (`Facts.query`). */
-const NEXT_NAVIGATION = 'next/navigation';
-const NAVIGATION: ReadonlySet<string> = new Set(['next/compat/navigation', NEXT_NAVIGATION]);
-const SEARCH_PARAMS_HOOK = 'useSearchParams';
-
-/** Which modules of the application a read follows, by what each is to the compile. */
-export type Follow = (kind: ModuleKind) => boolean;
+export type Follow = (kind: ModuleKind, called?: boolean) => boolean;
 
 /** The modules a component's server part, or a guard, reaches: those that run where it runs. */
 const SERVER_KINDS: ReadonlySet<ModuleKind> = new Set(['package', 'server', 'shared']);
@@ -141,303 +64,54 @@ const followRendered: Follow = (kind) => kind !== 'component';
 const followAll: Follow = () => true;
 
 /**
+ * A document reads component code across runtimes, but an action reference executes no operation:
+ * an operation's module is read where its importer may call it.
+ */
+const followStateReads: Follow = (kind, called) => kind !== 'operations' || called === true;
+
+/**
  * What Next.js runs of what a page reaches as it renders it: any module but a component, which the
  * authority renders, and a server operation, which runs when it is called, not as a page renders.
  */
 const followRenderedCode: Follow = (kind) => kind !== 'component' && kind !== 'operations';
 
+/** What Next.js runs as it renders (`followRenderedCode`), and an operation's module it may call. */
+const followRenderedCalls: Follow = (kind, called) => followRenderedCode(kind) || called === true;
+
+/** What runs where a server part runs (`followServer`), and an operation's module it may call. */
+const followServerCalls: Follow = (kind, called) => followServer(kind) || called === true;
+
+/**
+ * What the host runs of what a shared child renders by reference inside the child's cached
+ * component (`'use cache'`): what it runs as a page renders (`followRenderedCode`) but a Client
+ * Component's, which renders outside it — in the browser, and as the server renders the page.
+ */
+const followCachedCode: Follow = (kind) => followRenderedCode(kind) && kind !== 'client';
+
 /** No code skipped: a module read whole. */
 const WHOLE = (): boolean => false;
 
-/**
- * The first read among `nodes` of an input nothing tracks (`untrackedAt`) — and, with
- * `outsideFunctions`, outside the functions they hold (`runsElsewhere`): what runs as a part
- * renders, not what a handler runs later.
- */
-export function untrackedIn(nodes: readonly Node[], outsideFunctions = false): string | undefined {
-  return firstIn(nodes, untrackedAt, outsideFunctions ? runsElsewhere : WHOLE);
-}
-
-/** The functions whose bodies run when they are called, not where they stand. */
-const FUNCTIONS: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.ArrowFunction,
-  SyntaxKind.Constructor,
-  SyntaxKind.FunctionDeclaration,
-  SyntaxKind.FunctionExpression,
-  SyntaxKind.GetAccessor,
-  SyntaxKind.MethodDeclaration,
-  SyntaxKind.SetAccessor,
-]);
-
-/** Whether `node` is a function whose body runs when it is called, not where it stands. */
-export function isFunctionLike(node: Node): boolean {
-  return FUNCTIONS.has(node.kind);
-}
-
-/** What an object or a class holds that is a function, with a name and decorators run as it is made. */
-type Owned = Node & { readonly body?: Node | undefined };
-
-function isOwned(node: Node): node is Owned {
-  return (
-    node.kind === SyntaxKind.Constructor ||
-    node.kind === SyntaxKind.GetAccessor ||
-    node.kind === SyntaxKind.MethodDeclaration ||
-    node.kind === SyntaxKind.SetAccessor
-  );
-}
-
-/** Whether `fn`, a function, is called where it is written, once: `(() => Date.now())()`, past casts too. */
-function isCalledInPlace(fn: Node): boolean {
-  const { at, parent } = useOf(fn);
-  return isCallExpression(parent) && parent.expression === at;
-}
-
-/**
- * Whether `node` runs elsewhere than where it stands: a function, when it is called — but one
- * called where it is written, or given to a call that runs it as it is made (`runsAsGiven`), runs there, and of a method or an accessor of an object or a class,
- * only its parameters and its body run when it is called: its computed key and its decorators, and
- * its parameters' decorators, run as the object or the class is made.
- */
-function runsElsewhere(node: Node): boolean {
-  if (isSourceFile(node)) {
-    return false;
-  }
-  const { parent } = node;
-  if (isParameterDeclaration(parent) && isOwned(parent.parent)) {
-    return !isDecorator(node);
-  }
-  if (isOwned(parent)) {
-    return node === parent.body;
-  }
-  return isFunctionLike(node) && !isOwned(node) && !isCalledInPlace(node) && !runsAsGiven(node);
-}
-
-/** One module a file imports, re-exports or loads, as the facts of it are read. */
-interface Imported {
-  readonly specifier: string;
-  /** The names it brings, as the module exports them; `*` for all of them. */
-  readonly names: readonly string[];
-}
-
-/**
- * The modules of Next.js's own that hold what its public ones export of the request and of the
- * query, or export it again, by the public module they stand for: an import of them is an import of
- * that. Next.js's navigation for React's server (`navigation.react-server`) is none of them: it
- * holds `notFound` and `redirect`, and no `useSearchParams`.
- */
-const HELD_BY: ReadonlyMap<string, string> = new Map([
-  ['next/dist/api/headers', HEADERS],
-  ['next/dist/api/navigation', NEXT_NAVIGATION],
-  ['next/dist/api/server', NEXT_SERVER],
-  ['next/dist/client/components/navigation', NEXT_NAVIGATION],
-  ['next/dist/server/request/connection', NEXT_SERVER],
-  ['next/dist/server/request/cookies', HEADERS],
-  ['next/dist/server/request/draft-mode', HEADERS],
-  ['next/dist/server/request/headers', HEADERS],
-  ['next/dist/server/web/exports', NEXT_SERVER],
-  ['next/dist/server/web/exports/index', NEXT_SERVER],
-]);
-
-/** Where Next.js builds its own modules a second time, as ES modules, beside the CommonJS ones. */
-const ESM_BUILD = 'next/dist/esm/';
-
-/** The path a Next package URL names, without its query or fragment and after filename decoding. */
-function nextPath(specifier: string): string {
-  if (!specifier.startsWith('next/')) return specifier;
-  const [pathname = ''] = specifier.split(/[?#]/u, 1);
-  try {
-    return path.posix.normalize(decodeURIComponent(pathname)).replace(/\/$/u, '');
-  } catch {
-    return specifier;
-  }
-}
-
-/**
- * The module `specifier` names, as the facts of it are read: of its file (`next/headers.js`, which a
- * resolution of `nodenext` asks for) as of the module, of a module of Next.js's own in its ES
- * modules' build (`next/dist/esm/…`) as of the same module's other build, and of a module of
- * Next.js's own that holds what a public one exports (`HELD_BY`) as of that one.
- */
-function moduleNamed(specifier: string): string {
-  const named = nextPath(specifier);
-  const bare = named.endsWith('.js') ? named.slice(0, -'.js'.length) : named;
-  const built = bare.startsWith(ESM_BUILD) ? `next/dist/${bare.slice(ESM_BUILD.length)}` : bare;
-  return HELD_BY.get(built) ?? built;
-}
-
-/** What `name`s of `specifier` make of facts, where the specifier is the framework's or Next.js's. */
-function importedFacts(imported: Imported): Facts {
-  const { names } = imported;
-  const specifier = moduleNamed(imported.specifier);
-  if (specifier === SERVER) {
-    const identity = names.find((name) => name === '*' || IDENTITY.has(name));
-    return identity === undefined ? {} : { identity: identity === '*' ? 'requireUser' : identity };
-  }
-  // A type of it alone reads nothing.
-  if (specifier === HEADERS && names.length > 0) {
-    return { request: HEADERS };
-  }
-  if (
-    specifier === NEXT_SERVER &&
-    names.some((name) => ['*', CONNECTION, 'default'].includes(name))
-  ) {
-    return { request: CONNECTION };
-  }
-  if (
-    NAVIGATION.has(specifier) &&
-    names.some((name) => ['*', 'default', SEARCH_PARAMS_HOOK].includes(name))
-  ) {
-    return { query: SEARCH_PARAMS_HOOK };
-  }
-  return {};
-}
-
-/** The names an import brings at run time: `default`, each it names, or `*`; none of types alone. */
-function importedNames(statement: ImportDeclaration): readonly string[] | undefined {
-  const clause = statement.importClause;
-  if (clause?.phaseModifier === SyntaxKind.TypeKeyword) {
-    return undefined;
-  }
-  const named = clause?.namedBindings;
-  const names = clause?.name === undefined ? [] : ['default'];
-  if (named === undefined) {
-    return names;
-  }
-  if (isNamespaceImport(named)) {
-    return [...names, '*'];
-  }
-  const values = named.elements.filter((element) => !element.isTypeOnly);
-  return [...names, ...values.map((element) => (element.propertyName ?? element.name).text)];
-}
-
-/** The names a re-export brings at run time: each it names, or `*`; none of types alone. */
-export function exportedNames(statement: ExportDeclaration): readonly string[] | undefined {
-  if (statement.isTypeOnly) {
-    return undefined;
-  }
-  const clause = statement.exportClause;
-  return clause !== undefined && isNamedExports(clause)
-    ? clause.elements
-        .filter((element) => !element.isTypeOnly)
-        .map((element) => (element.propertyName ?? element.name).text)
-    : ['*'];
-}
-
-/** A literal external import assignment contributes a value only when it is not type-only. */
-export function importEqualsSpecifier(node: Node): string | undefined {
-  return isImportEqualsDeclaration(node) &&
-    !node.isTypeOnly &&
-    isExternalModuleReference(node.moduleReference) &&
-    isStringLiteral(node.moduleReference.expression)
-    ? node.moduleReference.expression.text
-    : undefined;
-}
-
-/** The modules a file imports or re-exports at run time, with the names it brings of each. */
-function importsOf(sourceFile: SourceFile): readonly Imported[] {
-  const found: Imported[] = [];
-  for (const statement of sourceFile.statements) {
-    const external = importEqualsSpecifier(statement);
-    if (external !== undefined) {
-      found.push({ names: ['*'], specifier: external });
-      continue;
-    }
-    const specifier =
-      (isImportDeclaration(statement) || isExportDeclaration(statement)) &&
-      statement.moduleSpecifier !== undefined &&
-      isStringLiteral(statement.moduleSpecifier)
-        ? statement.moduleSpecifier.text
-        : undefined;
-    let names: readonly string[] | undefined;
-    if (isImportDeclaration(statement)) {
-      names = importedNames(statement);
-    } else if (isExportDeclaration(statement)) {
-      names = exportedNames(statement);
-    }
-    if (specifier !== undefined && names !== undefined) {
-      found.push({ names, specifier });
-    }
-  }
-  return [...found, ...loadsOf(sourceFile)];
-}
-
-/**
- * Whether a file loads a module it names as it runs (`import(name)`), which the compile cannot
- * classify: as it may be the platform's, or anything else's, an input nothing tracks — outside what
- * `skips` says runs elsewhere, as `firstIn` reads a file: the code of the browser alone, which the
- * server's render does not run.
- */
-function loadsUnnamed(sourceFile: SourceFile, skips: (node: Node) => boolean = WHOLE): boolean {
-  let found = false;
-  const visit = (node: Node): void => {
-    if (found || skips(node)) {
-      return;
-    }
-    if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
-      const [specifier] = node.arguments;
-      found = literalSpecifier(specifier) === undefined;
-    }
-    node.forEachChild(visit);
-  };
-  sourceFile.forEachChild(visit);
-  return found;
-}
-
-/**
- * Literal dynamic imports and unshadowed CommonJS calls retain their named source dependencies: a
- * literal is one past the parentheses and assertions around it (`literalSpecifier`).
- */
-function loadsOf(sourceFile: SourceFile): readonly Imported[] {
-  const found: Imported[] = [];
-  const visit = (node: Node): void => {
-    if (
-      isCallExpression(node) &&
-      (node.expression.kind === SyntaxKind.ImportKeyword ||
-        globalPathOf(unwrapped(node.expression))?.join('.') === 'require')
-    ) {
-      const specifier = literalSpecifier(node.arguments[0]);
-      if (specifier !== undefined) {
-        found.push({ names: ['*'], specifier });
-      }
-    }
-    node.forEachChild(visit);
-  };
-  sourceFile.forEachChild(visit);
-  return found;
-}
-
-/**
- * What of `facts` a Client Component's code is judged for as the server renders it: an input
- * nothing tracks, what it keeps between calls, a library — what reads the request or its query a
- * page's own reach tells, through every module (`renderedFacts`).
- */
-function renderTimeOf(facts: Facts): Facts {
-  const { kept, library, untracked } = facts;
-  return {
-    ...(untracked !== undefined && { untracked }),
-    ...(kept !== undefined && { kept }),
-    ...(library !== undefined && { library }),
-  };
-}
-
-/** `facts` with what `more` found that `facts` had not. */
-export function mergedFacts(facts: Facts, more: Facts): Facts {
-  return { ...more, ...facts };
-}
-
-/** What one module of the application's is: its own facts, and the modules it reaches. */
-interface Own {
+/** What one module of the application's reaches through its imports, read of them alone. */
+interface Reaching {
   /** What its imports make of facts: an identity API, a request's, a library, the platform's. */
   readonly imported: Facts;
-  /** Those, and what its code reads that nothing tracks or keeps between calls, read whole. */
-  readonly facts: Facts;
-  /** The application's modules it imports at run time, each with what it is to the compile. */
-  readonly reached: readonly {
-    readonly file: string;
-    readonly kind: ModuleKind;
-    /** Whether a value name is supplied, apart from the module's runtime initialization. */
-    readonly value: boolean;
-  }[];
+  /**
+   * The application's modules it imports at run time, each with what it is to the compile — and,
+   * of an operation's module it may call, the export it may call (`SharingSession.operationsOf`).
+   */
+  readonly reached: readonly Edge[];
+}
+
+/**
+ * How a `Reach` opens its session (`Readings.sharing.open`), beside the modules and the roots it is
+ * given: of the readings `sharing` answers by — the loader's (`Modules.readings`) where none is
+ * given — and with the calls of each module's export another `Reach` built already (`uses`).
+ */
+interface Opening {
+  /** What answers the judgement's questions: the loader's readings' where none is given. */
+  readonly sharing?: Readings['sharing'] | undefined;
+  /** The calls of each module's export in the modules the application runs, built once. */
+  readonly uses?: ApplicationUses;
 }
 
 /**
@@ -446,61 +120,99 @@ interface Own {
  */
 export class Reach {
   readonly #modules: Modules;
-  /** The application's database, where the compile names one it resolves. */
-  readonly #database: DatabaseExport | undefined;
-  readonly #own = new Map<string, Own>();
-  /** The names each file imports the database by (`databaseNames`), read once. */
-  readonly #handles = new WeakMap<SourceFile, ReadonlySet<string>>();
+  /** What answers the judgement's questions of the application's code (`Readings.sharing`). */
+  readonly #session: SharingSession;
+  /** What each module reaches through its imports (`#reachingOf`), read once. */
+  readonly #reaching = new Map<string, Reaching>();
+  /** What each module holds itself (`#ownOf`), read once, of the modules a judgement asks of. */
+  readonly #own = new Map<string, Facts>();
   /** The first use of the database each file makes (`databaseUseIn`), read once. */
   readonly #uses = new Map<string, string | undefined>();
   /** What each file holds as the server renders it (`#renderedOf`), read once. */
   readonly #rendered = new Map<string, Facts>();
+  /** The first name each file holds state by (`#stateOf`), read once. */
+  readonly #states = new Map<string, string | undefined>();
+  /** By the module that holds it, each name another module writes between calls; read once. */
+  #written: ReturnType<SharingSession['writes']> | undefined;
+  /** Every module the application runs, of the roots the compile gave, or else the first call's. */
+  readonly #application: ApplicationModules;
 
-  constructor(modules: Modules, database: DatabaseExport | undefined) {
+  /**
+   * `given` says how the session is opened (`Opening`): the calls of each module's export alone,
+   * as the routes' judgement hands them (`ApplicationUses`), or an `Opening` whole.
+   */
+  constructor(
+    modules: Modules,
+    named: DatabaseExport | undefined,
+    roots?: readonly string[],
+    given?: ApplicationUses | Opening,
+  ) {
     this.#modules = modules;
-    this.#database = database;
-  }
-
-  /** The names `sourceFile` imports the application's database by, under any name. */
-  #handlesOf(sourceFile: SourceFile): ReadonlySet<string> {
-    let names = this.#handles.get(sourceFile);
-    if (names === undefined) {
-      const database = this.#database;
-      names =
-        database === undefined
-          ? new Set<string>()
-          : databaseNames(sourceFile, database, (specifier) =>
-              this.#modules.resolve(specifier, sourceFile.fileName),
-            );
-      this.#handles.set(sourceFile, names);
-    }
-    return names;
+    const opening: Opening = given instanceof ApplicationUses ? { uses: given } : (given ?? {});
+    const sharing = opening.sharing ?? modules.readings.sharing;
+    this.#application = new ApplicationModules(roots, (files) => this.#reached(files, followAll));
+    this.#session = sharing.open(modules, {
+      application: this.#application,
+      builds: (file) => this.#reachingOf(file).imported.builder !== undefined,
+      commits: (node, target) => this.#commitsTo(node, target),
+      edges: (file) => this.#reachingOf(file).reached,
+      evaluated: (files) => this.#reached(files, followServerCalls),
+      follows: followServerCalls,
+      known: (specifier, name, file) => this.#knownAs(specifier, name, file),
+      named,
+      own: (file) => this.#ownOf(file),
+      uses: opening.uses,
+    });
   }
 
   /**
-   * The name a write at `node` keeps between calls (`keptWrite`, `keptMethodWrite`) — but a call of
-   * a method of a table of the application's database, of a name the file imports it by
-   * (`callsTable`): a commit the authority tracks.
+   * The name a write at `node` keeps between calls (`SharingSession.keptAt`), as a reason says it
+   * (`keptFactOf`) — but a call of a method of the application's Drizzle of its database
+   * (`#commits`): a commit the authority tracks.
    */
-  #keptAt(node: Node): string | undefined {
-    const kept = keptWrite(node) ?? keptMethodWrite(node);
+  #keptAt(node: Node): KeptFact | undefined {
+    const kept = this.#session.keptAt(node);
     if (kept === undefined) {
       return undefined;
     }
-    const tracked = this.#handlesOf(node.getSourceFile()).has(kept.text) && callsTable(node, kept);
-    return tracked ? undefined : kept.text;
+    return this.#commits(node, kept.name)
+      ? undefined
+      : keptFactOf(kept, (file) => this.#modules.nameOf(file));
+  }
+
+  /**
+   * Whether a write at `node` through `root` is a commit the authority tracks: a call of a method of
+   * a name the file holds the application's Drizzle of the database by, `orm.delete(todos)`
+   * (`clientNames`) — the name as the module binds it, not one a scope around the write declares
+   * again (`readsTopLevel`).
+   */
+  #commits(node: Node, root: Identifier): boolean {
+    return (
+      readsTopLevel(root) &&
+      this.#session.clientsOf(node.getSourceFile()).has(root.text) &&
+      callsMethodOf(node, root)
+    );
+  }
+
+  /**
+   * Whether a write at `node` of `target` commits to the application's database: through a name the
+   * file holds its Drizzle by (`#commits`).
+   */
+  #commitsTo(node: Node, target: Expression): boolean {
+    const root = rootOf(target);
+    return root !== undefined && this.#commits(node, root);
   }
 
   /** The first use of the application's database `file` makes (`databaseUseIn`). */
   #useOf(file: string): string | undefined {
-    const database = this.#database;
+    const { database } = this.#session;
     if (database !== undefined && !this.#uses.has(file)) {
       const { sourceFile } = this.#modules.parse(file, false);
       this.#uses.set(
         file,
         databaseUseIn(sourceFile, {
           database,
-          handles: this.#handlesOf(sourceFile),
+          handles: this.#session.handlesOf(sourceFile),
           resolve: (specifier) => this.#modules.resolve(specifier, sourceFile.fileName),
         }),
       );
@@ -519,57 +231,103 @@ export class Reach {
     return undefined;
   }
 
-  #ownOf(file: string): Own {
-    const known = this.#own.get(file);
+  /**
+   * What `file` reaches through its imports, and what they make of facts: read of its imports
+   * alone, as a walk of the modules the application runs reads them (`writtenIn`) — and, of the
+   * operations' modules it may call, of its reads of them (`SharingSession.operationsOf`).
+   */
+  #reachingOf(file: string): Reaching {
+    const known = this.#reaching.get(file);
     if (known !== undefined) {
       return known;
     }
     const { sourceFile } = this.#modules.parse(file, false);
+    const summary = this.#modules.summaryOf(sourceFile);
+    // Its imports and re-exports, then what it loads by a literal `import()`: as `importsOf` lists
+    // them, read of its summary.
+    const edges = [...summary.imports, ...summary.loads];
+    // Of a library it imports, a reason names the module that does, and whether the browser runs
+    // that module's code too (`LibraryRead`).
+    const importer = {
+      client: summary.directive === 'use client',
+      file,
+      module: this.#modules.nameOf(file),
+    };
     let facts: Facts = {};
-    const reached: { file: string; kind: ModuleKind; value: boolean }[] = [];
-    for (const imported of importsOf(sourceFile)) {
+    const reached: Edge[] = [];
+    for (const imported of edges) {
       facts = mergedFacts(facts, importedFacts(imported));
       const target = this.#modules.targetOf(imported.specifier, file);
       if (target.file !== undefined) {
         reached.push({ file: target.file, kind: target.kind, value: imported.names.length > 0 });
       } else if (isLibrary(imported.specifier, target.kind)) {
-        facts = mergedFacts(facts, { library: imported.specifier });
+        const read = { ...imported, importer };
+        facts = mergedFacts(
+          facts,
+          this.#libraryOf(read, file, () => this.#isEmitted(file)),
+        );
       } else if (isPlatformModule(imported.specifier)) {
         facts = mergedFacts(facts, { untracked: imported.specifier });
       }
     }
-    const untracked =
-      untrackedIn([sourceFile]) ?? (loadsUnnamed(sourceFile) ? UNNAMED_LOAD : undefined);
+    // What it loads by `require` it reaches where the module is the application's, of no fact: its
+    // `require` is one already, of what nothing tracks (`untrackedAt`).
+    for (const specifier of summary.required) {
+      const target = this.#modules.targetOf(specifier, file);
+      if (target.file !== undefined) {
+        reached.push({ file: target.file, kind: target.kind, value: true });
+      }
+    }
+    // An operation's module it may call, by itself or through a module that exports it again.
+    for (const [called, calls] of this.#session.operationsOf(file, sourceFile)) {
+      reached.push({ calls, file: called, kind: 'operations', value: true });
+    }
+    const reaching = { imported: facts, reached };
+    this.#reaching.set(file, reaching);
+    return reaching;
+  }
+
+  /**
+   * What `file` holds itself: what its imports make of facts (`#reachingOf`), and what its code
+   * reads that nothing tracks or keeps between calls, read whole — but, of what nothing tracks, the
+   * functions a column builder runs on a write alone (`untrackedIn`), whose writes are read still.
+   */
+  #ownOf(file: string): Facts {
+    const known = this.#own.get(file);
+    if (known !== undefined) {
+      return known;
+    }
+    const { sourceFile } = this.#modules.parse(file, false);
+    const untracked = this.untrackedIn([sourceFile]) ?? unnamedLoadIn(sourceFile);
     const kept = this.keptIn([sourceFile]);
-    const own = {
-      facts: mergedFacts(facts, {
-        ...(untracked !== undefined && { untracked }),
-        ...(kept !== undefined && { kept }),
-      }),
-      imported: facts,
-      reached,
-    };
-    this.#own.set(file, own);
-    return own;
+    const facts = mergedFacts(this.#reachingOf(file).imported, {
+      ...(untracked !== undefined && { untracked }),
+      ...(kept !== undefined && { kept }),
+    });
+    this.#own.set(file, facts);
+    return facts;
   }
 
   /**
    * What `file` holds as the server renders it, as a Client Component's code is judged
-   * (`renderTimeOf`): a library or a module of the platform's it imports, and what it reads that
-   * nothing tracks or keeps between calls outside the code of the browser alone (`browserOnlyIn`) —
-   * an event's handler, an effect's callback, a function nothing else reaches.
+   * (`renderTimeOf`): a library or a module of the platform's it imports; what it reads that
+   * nothing tracks outside what no render runs (`SharingSession.runsUnrendered`) — an event's
+   * handler, an effect's callback, a Server Function; and what it keeps between calls outside what
+   * the server never runs (`SharingSession.runsOffServer`), as a Server Function's write is kept for
+   * the next request's render.
    */
   #renderedOf(file: string): Facts {
     let facts = this.#rendered.get(file);
     if (facts === undefined) {
       const { sourceFile } = this.#modules.parse(file, false);
-      const skips = browserOnlyIn(sourceFile);
+      const unrendered = this.#session.runsUnrendered;
       const untracked =
-        firstIn([sourceFile], untrackedAt, skips) ??
-        (loadsUnnamed(sourceFile, skips) ? UNNAMED_LOAD : undefined);
+        firstIn([sourceFile], (node) => this.#untrackedAt(node), unrendered) ??
+        unnamedLoadIn(sourceFile, unrendered);
+      const skips = this.#session.runsOffServer;
       const kept = firstIn([sourceFile], (node) => this.#keptAt(node), skips);
       facts = renderTimeOf(
-        mergedFacts(this.#ownOf(file).imported, {
+        mergedFacts(this.#reachingOf(file).imported, {
           ...(untracked !== undefined && { untracked }),
           ...(kept !== undefined && { kept }),
         }),
@@ -577,6 +335,71 @@ export class Reach {
       this.#rendered.set(file, facts);
     }
     return facts;
+  }
+
+  /**
+   * The first name `file` holds state by, of what its summary says may hold it (`stateAmong`,
+   * `ModuleSummary.state`) — but the application's database, which the authority tracks, by a
+   * name the file holds it by or a table of it (`const todos = db.todos`) — read once; of a module
+   * no script is, a JSON document's object (`documentStateIn`).
+   */
+  #stateOf(file: string): string | undefined {
+    if (!this.#states.has(file)) {
+      let held = documentStateIn(file);
+      if (isScript(file)) {
+        const { sourceFile } = this.#modules.parse(file, false);
+        held = stateAmong(this.#modules.summaryOf(sourceFile).state, {
+          built: (name) => this.#session.built(file, name),
+          handles: this.#session.handlesOf(sourceFile),
+          makes: (name) => this.#session.makes(file, name),
+        });
+      }
+      this.#states.set(file, held);
+    }
+    return this.#states.get(file);
+  }
+
+  /**
+   * The first name a module of `files`, or one no script is that a script of them imports — a JSON
+   * document — holds state by (`#stateOf`), with the module's file.
+   */
+  #stateIn(files: Iterable<string>): ChildFacts['state'] {
+    for (const file of files) {
+      const reached = isScript(file) ? this.#reachingOf(file).reached : [];
+      const held = reached.flatMap((next) => (isScript(next.file) ? [] : [next.file]));
+      for (const each of [file, ...held]) {
+        const name = this.#stateOf(each);
+        if (name !== undefined) {
+          return { file: each, name };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** The first name a module of `files` keeps between calls (`Facts.kept`), with the module's file. */
+  #keptOf(files: Iterable<string>): ChildFacts['kept'] {
+    for (const file of files) {
+      const { kept } = this.#ownOf(file);
+      if (kept !== undefined) {
+        return kept;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The ids of the reactive components `file`, a module of the application's, imports — through
+   * value-bearing paths alone, with `valuesOnly`.
+   */
+  #componentsOf(file: string, valuesOnly = false): readonly string[] {
+    return this.#reachingOf(file).reached.flatMap((next) => {
+      const id =
+        next.kind === 'component' && (!valuesOnly || next.value)
+          ? this.#modules.idOf(next.file, next.kind)
+          : undefined;
+      return id === undefined ? [] : [id];
+    });
   }
 
   /** Runtime dependency reach, or value-bearing paths alone for component render discovery. */
@@ -588,10 +411,10 @@ export class Reach {
         continue;
       }
       seen.add(file);
-      for (const next of this.#ownOf(file).reached) {
+      for (const next of this.#reachingOf(file).reached) {
         if (
           (!valuesOnly || next.value) &&
-          follow(next.kind) &&
+          follow(next.kind, next.calls !== undefined) &&
           isScript(next.file) &&
           !seen.has(next.file)
         ) {
@@ -600,6 +423,73 @@ export class Reach {
       }
     }
     return seen;
+  }
+
+  /** Whether the compile writes a copy of `file`, whose imports its output loads: a component, a hook's module. */
+  #isEmitted(file: string): boolean {
+    const kind = this.#modules.kindOf(file);
+    return kind === 'component' || kind === 'hooks';
+  }
+
+  /**
+   * Each place the package `name` may be loaded from by what the file `from` imports, the one its
+   * code is loaded from first: the compile's output, where `emitted` says it writes that code
+   * there, and else the file itself; and the other, where it is installed somewhere else.
+   */
+  #placesOf(name: string, from: string, emitted: () => boolean): readonly PackagePlace[] {
+    const source = this.#modules.installedAt(name, from);
+    const output = this.#modules.outputPlace();
+    const written = output === undefined ? undefined : this.#modules.installedAt(name, output);
+    // One place, or none installed in either: the file's own.
+    if (output === undefined || source?.manifest === written?.manifest) {
+      return [{ installed: source, loads: true, output: false }];
+    }
+    const loads = emitted();
+    const places: readonly PackagePlace[] = [
+      { installed: written, loads, output: true },
+      { installed: source, loads: !loads, output: false },
+    ];
+    return loads ? places : places.toReversed();
+  }
+
+  /** Why what is installed where the code of `from` loads a listed module is none the list read. */
+  #refusalOf(
+    entry: KnownModule,
+    from: string,
+    emitted: () => boolean,
+  ): ReturnType<typeof installedRefusal> {
+    const places = this.#placesOf(entry.package, from, emitted);
+    return installedRefusal(entry, places, (name, owner) =>
+      this.#modules.dependencyOf(name, owner),
+    );
+  }
+
+  /**
+   * What the export `name` of `specifier`, as `file` imports it, is by the list of known exports
+   * (`SharingContext.known`): read of what is installed for that file itself, as it may be a module
+   * whose imports no judgement reads, another route's, which hands on what this one reads.
+   */
+  #knownAs(specifier: string, name: string, file: string): KnownKind | undefined {
+    const entry = knownOf({ names: [name], specifier })?.entry;
+    const isRead =
+      entry !== undefined &&
+      this.#refusalOf(entry, file, () => this.#isEmitted(file)) === undefined;
+    return isRead ? kindOf(entry, name) : undefined;
+  }
+
+  /**
+   * What a library read of the file `from` makes of facts (`read`): none where the list of known
+   * exports takes it (`known-reads.ts`) — each name it reads listed, and what is installed in each
+   * place its code may load the package from (`#placesOf`) the entry's, of a patch of the minor
+   * read — and else a library read, as it was, with why where the list names its module.
+   */
+  #libraryOf(read: LibraryRead, from: string, emitted: () => boolean): Facts {
+    const known = knownOf(read);
+    if (known === undefined) {
+      return libraryFact(read);
+    }
+    const refusal = known.refusal ?? this.#refusalOf(known.entry, from, emitted);
+    return refusal === undefined ? {} : libraryFact({ ...read, known: refusal });
   }
 
   /**
@@ -623,7 +513,13 @@ export class Reach {
       if (target.file !== undefined && follow(target.kind) && isScript(target.file)) {
         files.push(target.file);
       } else if (target.file === undefined && isLibrary(specifier, target.kind)) {
-        facts = mergedFacts(facts, { library: specifier });
+        // A component's imports, and a guard's, are written into the compile's output.
+        const from = binding.module.declaration.getSourceFile().fileName;
+        const read = { names: [name], specifier };
+        facts = mergedFacts(
+          facts,
+          this.#libraryOf(read, from, () => true),
+        );
       } else if (target.file === undefined && isPlatformModule(specifier)) {
         facts = mergedFacts(facts, { untracked: specifier });
       }
@@ -644,32 +540,120 @@ export class Reach {
   }
 
   /**
-   * The first name among `nodes` that the code holds once and a function of it writes each time
-   * it is called — assigns, changes in place, or calls a method of that writes through `this` — of
-   * what runs, as `firstIn` reads it (with `outsideFunctions`, as `untrackedIn` does): what the code
-   * keeps between calls; none the database commits.
+   * What `files`, modules of the application's, and every module they reach through `follow`, hold,
+   * a builder of Drizzle's among them (`Facts.builder`) — of `imported`, what they import alone
+   * (`#reachingOf`): what reads the request or its query, which no code but an import says, without
+   * reading each module's code whole (`#ownOf`).
    */
-  keptIn(nodes: readonly Node[], outsideFunctions = false): string | undefined {
-    return firstIn(nodes, (node) => this.#keptAt(node), outsideFunctions ? runsElsewhere : WHOLE);
-  }
-
-  /** What `files`, modules of the application's, and every module they reach through `follow`, hold. */
-  facts(files: Iterable<string>, follow: Follow): Facts {
+  #factsOf(files: Iterable<string>, follow: Follow, imported = false): Facts {
     let facts: Facts = {};
     for (const file of this.#reached(files, follow)) {
-      facts = mergedFacts(facts, this.#ownOf(file).facts);
+      const own = imported ? this.#reachingOf(file).imported : this.#ownOf(file);
+      facts = mergedFacts(facts, own);
     }
     return facts;
   }
 
+  #untrackedAt(node: Node): string | undefined {
+    return this.#session.untrackedAt(node);
+  }
+
   /**
-   * What the code that reads `bindings` — the imports a component's server part or a guard reads —
-   * reaches: what they import (`#boundOf`), and through the application's modules they import, what
-   * they hold.
+   * The first module `files` reach — any of the application's, an operation's where its importer
+   * may call it (`followStateReads`) — that holds a name another module writes between calls
+   * through its import of it (`writtenAcross`), of the modules `roots` — every file the application
+   * runs — reach: read once, of the roots the compile gave, or else the first call's
+   * (`ApplicationModules`). A name the code shows comes before the module as a whole (`*`), which
+   * is what a write the walk cannot read may reach; a global a module may write (`global`), found
+   * after the module as a whole, does not.
+   */
+  writtenIn(files: Iterable<string>, roots: Iterable<string>): Written | undefined {
+    if (this.#written === undefined) {
+      // The importers of an export are read among every module the application runs.
+      const reached = this.#application.of(roots);
+      this.#written = this.#session.writes(reached, reached);
+    }
+    const writes = this.#written;
+    return namedFirst(this.#reached(files, followStateReads), (file) => {
+      // A module no script is, which a script imports — a JSON document — holds what is written of
+      // it as a script does, though nothing reads on through it.
+      const held = this.#reachingOf(file).reached.flatMap((next) =>
+        isScript(next.file) ? [] : [next.file],
+      );
+      return writes.firstIn([file, ...held]);
+    });
+  }
+
+  /**
+   * The first value the modules `files` reach hold (`writtenIn`) that a module they do not reach
+   * writes as it loads (`SharingSession.writes`): what `files` reach is what the route reads, and
+   * what loads with it — an operation's module among it where its importer may call it.
+   */
+  loadWrittenIn(files: Iterable<string>, roots: Iterable<string>): Written | undefined {
+    this.#written ??= this.#session.writes(this.#application.of(roots));
+    return this.#written.loadedIn(this.#reached(files, followStateReads));
+  }
+
+  /**
+   * The first name among `nodes` that the code holds once and a function of it writes each time
+   * it is called — assigns, changes in place, or calls a method of that writes through `this` — of
+   * what runs, as `firstIn` reads it: what the code keeps between calls; none the database commits.
+   */
+  untrackedIn(nodes: readonly Node[], outsideFunctions = false): string | undefined {
+    return this.#session.untrackedIn(nodes, outsideFunctions);
+  }
+
+  keptIn(nodes: readonly Node[], outsideFunctions = false): KeptFact | undefined {
+    return firstIn(
+      nodes,
+      (node) => this.#keptAt(node),
+      outsideFunctions ? this.#session.runsOffServer : WHOLE,
+    );
+  }
+
+  /**
+   * What `files`, modules of the application's, and every module they reach through `follow`, hold,
+   * as what Next.js renders is judged: a builder of Drizzle's a library (`asRendered`) — of
+   * `imported`, what they import alone (`#factsOf`).
+   */
+  facts(files: Iterable<string>, follow: Follow, imported = false): Facts {
+    return asRendered(this.#factsOf(files, follow, imported));
+  }
+
+  /**
+   * What the code that reads `bindings` — the imports a component's server part or a guard reads,
+   * which the authority evaluates — reaches: what they import (`#boundOf`), and through the
+   * application's modules they import, what they hold — and, beside a builder of Drizzle's, what
+   * those modules run as they load (`ModulesAtLoad`) — no builder (`asEvaluated`).
    */
   bindingFacts(bindings: readonly ImportBinding[]): Facts {
     const { facts, files } = this.#boundOf(bindings, followServer);
-    return mergedFacts(facts, this.facts(files, followServer));
+    const held = mergedFacts(facts, this.#factsOf(files, followServer));
+    const beside = held.builder !== undefined || this.#session.databaseBuilds();
+    const atLoad = beside ? this.#session.atLoadIn(files) : undefined;
+    return asEvaluated(atLoad === undefined ? held : { ...held, atLoad });
+  }
+
+  /**
+   * The first operation the code that reads `bindings` — the imports a component's server part or a
+   * guard reads — may call as the authority runs it, with what is found past the call
+   * (`PastCalls.first`): of `own`, the file that holds the code, of `within` alone — a guard's
+   * statements; a component's parts, its browser part outside the functions it holds — and of the
+   * modules the bindings reach. Past it, a builder of Drizzle's is read as the side's facts are
+   * (`bindingFacts`), and what the modules there run as they load beside one, the party's or theirs
+   * (`ModulesAtLoad.pastCall`): the party's own reading reads no module its own code calls.
+   */
+  calledBy(
+    own: string,
+    bindings: readonly ImportBinding[],
+    within: Within & { readonly sourceFile: SourceFile },
+  ): Called | undefined {
+    const { facts, files } = this.#boundOf(bindings, followServer);
+    const base = this.#reached(files, followServer);
+    const builder = facts.builder ?? this.#factsOf(files, followServer, true).builder;
+    const reading = { builder: builder !== undefined, read: asEvaluated };
+    const calls = this.#session.operationsOf(own, within.sourceFile, within);
+    return this.#session.calledPast(base, reading, calls);
   }
 
   /**
@@ -683,6 +667,52 @@ export class Reach {
   }
 
   /**
+   * What a shared child's code reaches that its one rendering for every viewer cannot hold
+   * (`ChildFacts`), of the imports its server part reads (`server`) and of the rest (`rendered`):
+   * what it renders by reference, which the host renders inside its cached component
+   * (`followCachedCode`). The state of the modules either reaches, which the authority and the host
+   * run for every viewer, any of whose code may write it; what a module the server part runs keeps
+   * between calls; and of what it renders, what reads the session's identity or the request, and
+   * the reactive components its modules import. And, of a shell's judgement (`shell`), a name a
+   * module holds a value by that its code writes (`SharingSession.heldIn`), of every module `roots`
+   * reach.
+   */
+  childFacts(
+    server: readonly ImportBinding[],
+    rendered: readonly ImportBinding[],
+    roots: readonly string[],
+    shell = false,
+  ): ChildFacts {
+    // From what the server part binds — an action it hands on is no call of it — through every
+    // module a helper may call as the authority renders: an operation's, a Client Component's too.
+    const ran = this.#reached(this.#boundOf(server, followServer).files, followRendered);
+    const bound = this.#boundOf(rendered, followCachedCode);
+    const renders = this.#reached(bound.files, followCachedCode);
+    let cached = requestOf(bound.facts);
+    let root: string | undefined;
+    for (const file of renders) {
+      cached = mergedFacts(cached, requestOf(this.#reachingOf(file).imported));
+      root ??= this.#componentsOf(file)[0];
+    }
+    const state =
+      this.#stateIn([...ran, ...documentsOf(server)]) ??
+      this.#stateIn([...renders, ...documentsOf(rendered)]);
+    const kept = this.#keptOf(ran);
+    const held = this.#session.heldIn(
+      [...ran, ...renders],
+      () => this.#application.of(roots),
+      shell,
+    );
+    return {
+      cached,
+      ...(kept !== undefined && { kept }),
+      ...(held !== undefined && { held }),
+      ...(root !== undefined && { root }),
+      ...(state !== undefined && { state }),
+    };
+  }
+
+  /**
    * What `file` — a page, or a layout, a template or a loading state around one — reaches as
    * Next.js renders it: what reads the request, through every module of the application's but a
    * component; what reads its query (`useSearchParams`), through every module of the application's,
@@ -692,15 +722,21 @@ export class Reach {
    * Server Component may run as it renders, and no Client Component it renders, whose handlers run
    * in the browser. A reactive component it renders is judged as a root's are
    * (`renderedComponents`). And a use of the application's database, through what Next.js runs as
-   * it renders it (`followRenderedCode`), which the authority's evaluation alone answers.
+   * it renders it (`followRenderedCode`) and through the operations that code may call
+   * (`followRenderedCalls`), which the authority's evaluation alone answers; and the first
+   * operation it, or a module that runs where it runs, may call, with what is found past the call
+   * (`Facts.called`).
    */
   renderedFacts(file: string): Facts {
-    const { request } = this.facts([file], followRendered);
-    const { query } = this.facts([file], followAll);
+    const { request } = this.facts([file], followRendered, true);
+    const { query } = this.facts([file], followAll, true);
     const served = mergedFacts(this.facts([file], followServer), this.#clientFacts([file]));
-    const database = this.#useIn(this.#reached([file], followRenderedCode));
+    const database = this.#useIn(this.#reached([file], followRenderedCalls));
+    const base = this.#reached([file], followServer);
+    const called = this.#session.calledPast(base, { read: asRendered });
     return {
       ...served,
+      ...(called !== undefined && { called }),
       ...(database !== undefined && { database }),
       ...(request !== undefined && { request }),
       ...(query !== undefined && { query }),
@@ -714,17 +750,16 @@ export class Reach {
    * reads of the component itself (`sides.refs`), as it reads a root's. With `valuesOnly`, guard
    * association follows value-bearing paths; runtime effects and other facts keep their own reach.
    */
-  renderedComponents(files: Iterable<string>, valuesOnly = false): ReadonlySet<string> {
+  renderedComponents(
+    files: Iterable<string>,
+    valuesOnly = false,
+    inspect?: (file: string) => void,
+  ): ReadonlySet<string> {
     const components = new Set<string>();
     for (const file of this.#reached(files, followRendered, valuesOnly)) {
-      for (const next of this.#ownOf(file).reached) {
-        const id =
-          next.kind === 'component' && (!valuesOnly || next.value)
-            ? this.#modules.idOf(next.file, next.kind)
-            : undefined;
-        if (id !== undefined) {
-          components.add(id);
-        }
+      inspect?.(file);
+      for (const id of this.#componentsOf(file, valuesOnly)) {
+        components.add(id);
       }
     }
     return components;

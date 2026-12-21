@@ -2,19 +2,19 @@ import type { OperationCall, OperationReceipt } from '../program.ts';
 import { HTTP_TOO_MANY_REQUESTS } from '../status.ts';
 import { refusal } from './errors.ts';
 import type { Core } from './model.ts';
-import { keptAnswer, type Running, runningOf, runOperation } from './operations.ts';
+import { keptAnswer, type Running, runningOf } from './operations.ts';
 
 /**
- * The server operations an authority runs apart from its queue. An application whose every table
- * is external — a follow's (`followDrizzle`) — has none the authority holds, so an operation's code
+ * The server operations an authority runs, apart from its queue. Every table of an application is
+ * a follow's (`followDrizzle`), none the authority holds — or it has none — so an operation's code
  * writes nothing of the authority's, and only awaits the application's own database: it need not
- * hold the queue every page's render waits in while it does. Such a call enters the queue twice:
+ * hold the queue every page's render waits in while it does. Each call enters the queue twice:
  *
  * - first, to resolve its session, read the record of its operation id, and answer a kept outcome
  *   as a resend is answered; where a run of the same session and id is under way, the call waits
  *   for it apart from the queue and begins again; otherwise it reserves the id and a place to run;
- * - last, once the outcome is ready, to apply the operation's recording rules and wake the calls
- *   waiting for it.
+ * - last, once the outcome is ready, to keep it — an asserted session always keeps it, a demo
+ *   session while its row exists — and wake the calls waiting for it.
  *
  * A field update of the same session and operation id waits for a run under way as well (`write`).
  * Each place and operation id are held until both the call and the application code settle. The
@@ -64,20 +64,14 @@ function stillSettling(): Error {
 /** The runs apart from the queue that are under way, by the session and the operation id. */
 export class OperationFlights {
   readonly #enter: Enter;
-  /**
-   * Whether the operations run apart from the queue: every table the application declares is
-   * external.
-   */
-  readonly #apart: boolean;
   readonly #flying = new Map<string, { readonly done: Promise<void>; readonly end: () => void }>();
   readonly #settling = new Set<string>();
   readonly #activeBySession = new Map<string, number>();
   #active = 0;
   #closing = false;
 
-  constructor(enter: Enter, apart: boolean) {
+  constructor(enter: Enter) {
     this.#enter = enter;
-    this.#apart = apart;
   }
 
   /**
@@ -108,7 +102,7 @@ export class OperationFlights {
         'Too many server operations are running. Try again shortly.',
       );
     }
-    const running = runningOf(core, session, call, false);
+    const running = runningOf(core, session, call);
     const { promise, resolve } = Promise.withResolvers<undefined>();
     this.#flying.set(key, {
       done: promise,
@@ -172,9 +166,6 @@ export class OperationFlights {
     call: OperationCall,
     operation: (...args: readonly unknown[]) => unknown,
   ): Promise<OperationReceipt> {
-    if (!this.#apart) {
-      return this.#enter(async () => runOperation(core, sessionId, call, operation));
-    }
     for (;;) {
       const begun = await this.#enter(() => this.#begin(core, sessionId, call));
       if (begun.kind === 'kept') {
@@ -199,9 +190,6 @@ export class OperationFlights {
     operationId: string,
     body: () => Promise<T>,
   ): Promise<T> {
-    if (!this.#apart) {
-      return this.#enter(body);
-    }
     for (;;) {
       const step = await this.#enter(async () => {
         const session = core.session(sessionId);

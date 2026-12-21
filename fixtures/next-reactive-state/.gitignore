@@ -1,0 +1,4 @@
+# The database `pnpm serve` keeps the authority's state in, between runs.
+/.state
+# The SQLite file that stands in for D1 where nothing names another, as of `reactive dev`.
+/.data

@@ -6,10 +6,12 @@ import type * as authority from '../src/authority/index.ts';
 import * as server from '../src/server/index.ts';
 
 /**
- * The package's entries hold no store of the application's own and no table declared by hand of
- * one: no `./external` entry of the store's types, which neither `./authority` exports, and no
- * `json()` field of `./server`, which such a table alone declared. A follow brings its own store
- * (`followDrizzle`, `followedDb`), whose type stays inside the package.
+ * The package's entries hold no store of the application's own and no table declared by hand: no
+ * `./external` entry of the store's types, which neither `./authority` exports, and nothing of
+ * `./server` that declares a table — no `database()`, `table()` or field, `json()` among them — but
+ * the session's user, the refusals, the session's change and the operation's preparation. A follow
+ * brings its own store and its own tables (`followDrizzle`, `followedDb`, `reactiveDb`), whose types
+ * stay inside the package.
  */
 
 describe("the package's entries", () => {
@@ -22,9 +24,10 @@ describe("the package's entries", () => {
     expect(JSON.stringify(manifest.exports)).not.toContain('external.ts');
   });
 
-  it('hold no json of ./server', () => {
-    expect(Object.keys(server)).not.toContain('json');
-    expect(Object.keys(server)).toContain('text');
+  it('hold nothing of ./server that declares a table', () => {
+    expect(new Set(Object.keys(server))).toStrictEqual(
+      new Set(['changeSession', 'currentUser', 'forbidden', 'prepared', 'refuse', 'requireUser']),
+    );
   });
 
   it('hold no store types of ./authority', () => {

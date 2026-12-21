@@ -9,7 +9,6 @@ import {
   isJsxElement,
   isJsxExpression,
   isJsxFragment,
-  isJsxNamespacedName,
   isJsxSelfClosingElement,
   isNamedImports,
   isPropertyAccessExpression,
@@ -37,6 +36,7 @@ import {
 import { checkExpressionUses, type JsxSites } from './page-params.ts';
 import {
   isBlank,
+  isIntrinsicElement,
   isPageFunction,
   isSuspense,
   namesOf,
@@ -148,12 +148,6 @@ function fragmentNamesOf(sourceFile: SourceFile): ReadonlySet<string> {
 /** Whether an element holds nothing but white space, and comments, between its tags. */
 function isEmpty(element: JsxElement | JsxSelfClosingElement): boolean {
   return !isJsxElement(element) || element.children.every((child) => isBlank(child));
-}
-
-/** Whether `element` is an intrinsic browser element (`<main>`, `<svg:g>`), not a component value. */
-function isIntrinsicElement(element: JsxElement | JsxSelfClosingElement): boolean {
-  const tag = tagOf(element);
-  return isJsxNamespacedName(tag) || (isIdentifier(tag) && /^[a-z]/u.test(tag.text));
 }
 
 /** Whether `element` is `react`'s `Suspense`, with no scope around it declaring the name again. */

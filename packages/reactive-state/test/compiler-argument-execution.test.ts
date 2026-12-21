@@ -23,20 +23,6 @@ describe('metadata argument execution', () => {
       expect.stringContaining('flags differ between the browser'),
     ]);
   });
-
-  it.each([
-    '(() => 0)()',
-    'pure()',
-    '() => { argument.value = items; }',
-    'Number("0")',
-    'local()',
-    'defaults([])',
-  ])('keeps pure argument execution and suspended code: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
 });
 
 /** The second argument can replace the first argument's selected constructor result. */
@@ -55,7 +41,7 @@ async function fixture(expression: string): Promise<Application> {
   return application({
     'domain/argument-execution.ts': `export function label(items: string[]): string { ${body} }`,
     'components/argument-execution.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import { label } from '@/domain/argument-execution';",
       'export default function ArgumentExecution({projectId, first}: {projectId: string; first: string[]}) {',

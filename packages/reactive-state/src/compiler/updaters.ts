@@ -23,6 +23,8 @@ import {
   isSpreadElement,
   isTaggedTemplateExpression,
   isTemplateSpan,
+  isTypeAssertion,
+  isVariableDeclaration,
   type Node,
   type SourceFile,
   SyntaxKind,
@@ -30,6 +32,8 @@ import {
 } from 'typescript/ast';
 
 import type { TopLevel } from './analyze.ts';
+import { unwrapExpression } from './bounded.ts';
+import type { ComponentBindings } from './component-bindings.ts';
 import type { Fail } from './errors.ts';
 import { committedAttributeOf, handlerAttributeOf, isComponentHandlerValue } from './handlers.ts';
 import { functionOf } from './statements.ts';
@@ -114,6 +118,8 @@ export type UpdaterSite = ApplySite | SetSite;
 
 /** The code whose writes are read: a component's browser part, or a custom hook. */
 export interface Owner extends UpdateScope {
+  /** The component binding index. A custom hook has only its own top-level constants. */
+  readonly bindings?: ComponentBindings;
   /** Whose updates they are: a component's id, or a hook's module id and name. */
   readonly id: string;
   readonly sourceFile: SourceFile;
@@ -141,6 +147,8 @@ export interface Registered {
 export interface Writes {
   /** Each updater the owner's code writes with, by id, with the keys it writes. */
   readonly updaters: ReadonlyMap<string, Registered>;
+  /** Registered operations by source read. Each operation belongs to one state key and updater. */
+  readonly operations: ReadonlyMap<Identifier, ReadonlySet<string>>;
   /** Each call of a setter that registered an update, and the update. */
   readonly calls: ReadonlyMap<CallExpression, ApplySite>;
   /** What calling a function the code holds writes: a constant, or one a hook returns. */
@@ -162,6 +170,7 @@ class WriteReader {
   readonly #owner: Owner;
   readonly #fail: Fail;
   readonly #updaters = new Map<string, { site: UpdaterSite; keys: Set<string> }>();
+  readonly #operations = new Map<Identifier, Set<string>>();
   readonly #calls = new Map<CallExpression, ApplySite>();
   readonly #constants: ReadonlyMap<string, ArrowFunction | FunctionExpression>;
   readonly #uses = new Map<Expression, Uses>();
@@ -213,7 +222,7 @@ class WriteReader {
     if (constant === undefined) {
       for (const [id, keys] of uses) {
         for (const key of keys) {
-          this.#register(this.#owner.sites.get(id) ?? { id, kind: 'set' }, key);
+          this.#register(reference, this.#owner.sites.get(id) ?? { id, kind: 'set' }, key);
         }
       }
     }
@@ -250,7 +259,7 @@ class WriteReader {
         return;
       }
       const site = this.#updateOf(parent, setter);
-      this.#register(site, setter.key);
+      this.#register(reference, site, setter.key);
       if (site.kind === 'apply') {
         this.#calls.set(parent, site);
       }
@@ -284,7 +293,7 @@ class WriteReader {
         reference,
       );
     }
-    this.#register({ id: setter.set, kind: 'set' }, setter.key);
+    this.#register(reference, { id: setter.set, kind: 'set' }, setter.key);
   }
 
   /**
@@ -330,12 +339,32 @@ class WriteReader {
    * handler, the call is the handler's.
    */
   #checkHanded(reference: Identifier): void {
-    if (handedToCall(writerValue(reference, this.#owner.names)) && !this.#inHandler(reference)) {
+    const value = writerValue(reference, this.#owner.names);
+    if (
+      this.#owner.bindings?.storedLocally.has(reference) === true &&
+      !this.#inHandler(reference) &&
+      handlerAttributeOf(answered(value)) === undefined
+    ) {
+      this.#fail(
+        'This value writes a state. Call it directly in an event handler instead of storing it in a block-local constant.',
+        reference,
+      );
+    }
+    if (handedToCall(value) && !this.#inHandler(reference)) {
       this.#fail(
         `\`${reference.text}\` writes a state, and given to a call as the JSX is built — \`items.map(${reference.text})\` — it may be called then, and write again on every render a write brings: it is called, or handed on, ${HANDLER_ONLY}`,
         reference,
       );
     }
+  }
+
+  /** Resolve the argument by its declaration, including same-named functions in sibling scopes. */
+  #functionOf(read: Identifier): ArrowFunction | FunctionExpression | undefined {
+    const { bindings } = this.#owner;
+    if (!bindings) return this.#constants.get(read.text);
+    const name = bindings.bindingAt.get(read);
+    if (!name || !isVariableDeclaration(name.parent) || name.parent.name !== name) return;
+    return functionOf(name.parent);
   }
 
   /** What a call of a setter writes: a registered update, or the state's `set`. */
@@ -344,20 +373,12 @@ class WriteReader {
     if (input === undefined || more.length > 0 || isSpreadElement(input)) {
       return this.#fail('The setter takes one argument: an update, or a value.', call);
     }
-    let argument = input;
-    while (
-      isParenthesizedExpression(argument) ||
-      isAsExpression(argument) ||
-      isSatisfiesExpression(argument) ||
-      isNonNullExpression(argument)
-    ) {
-      argument = argument.expression;
-    }
+    const argument = unwrapExpression(input);
     let fn: ArrowFunction | FunctionExpression | undefined;
     if (isArrowFunction(argument) || isFunctionExpression(argument)) {
       fn = argument;
     } else if (isIdentifier(argument)) {
-      fn = this.#constants.get(argument.text);
+      fn = this.#functionOf(argument);
     }
     if (fn === undefined) {
       return { id: setter.set, kind: 'set' };
@@ -371,10 +392,11 @@ class WriteReader {
     };
   }
 
-  #register(site: UpdaterSite, key: string): void {
+  #register(reference: Identifier, site: UpdaterSite, key: string): void {
     if (site.id === UNREGISTERED) {
       return;
     }
+    add(this.#operations, reference, `${site.id}:${key}`);
     const entry = this.#updaters.get(site.id);
     if (entry === undefined) {
       this.#updaters.set(site.id, { keys: new Set([key]), site });
@@ -486,6 +508,7 @@ class WriteReader {
     }
     return {
       calls: this.#calls,
+      operations: this.#operations,
       constants: this.#constants,
       updaters: this.#updaters,
       usesOf: (fn) => this.#usesOf(fn),
@@ -498,7 +521,7 @@ export function collectWrites(owner: Owner): Writes {
   return new WriteReader(owner).read();
 }
 
-function add(uses: Map<string, Set<string>>, id: string, key: string): void {
+function add<T>(uses: Map<T, Set<string>>, id: T, key: string): void {
   const keys = uses.get(id);
   if (keys === undefined) {
     uses.set(id, new Set([key]));
@@ -611,6 +634,7 @@ function standsAsItIs(node: Node): boolean {
     (isParenthesizedExpression(parent) ||
       isAsExpression(parent) ||
       isSatisfiesExpression(parent) ||
+      isTypeAssertion(parent) ||
       isNonNullExpression(parent)) &&
     parent.expression === node
   ) {

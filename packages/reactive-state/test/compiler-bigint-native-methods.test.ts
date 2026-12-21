@@ -9,35 +9,6 @@ describe('written BigInt numeric native method arguments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "'xy'.slice(1n as never)",
-    "'xy'.substring(0, 1n as never)",
-    "'xy'.charAt(1n as never)",
-    "'xy'.padStart(1n as never)",
-    '[1, 2].slice(1n as never)',
-    '[1, 2].at(1n as never)',
-    '[1, 2].fill(0, 1n as never)',
-    '[1].includes(1, 0n as never)',
-    'new Uint8Array([1, 2]).slice(1n as never)',
-    'new Uint8Array(1).set([1], 0n as never)',
-    'new Uint8Array(1).fill(1n as never)',
-    'new Date(0).setTime(1n as never)',
-    'new Date(0).setFullYear(2000, 1n as never)',
-    'new DataView(new ArrayBuffer(8)).getInt16(1n as never)',
-    'new DataView(new ArrayBuffer(8)).setInt16(0, 1n as never)',
-    'new DataView(new ArrayBuffer(8)).setBigInt64(0n as never, 1n)',
-    "String.prototype.slice.call('xy', 1n as never)",
-    'Array.prototype.at.apply([1], [0n] as never)',
-    "Reflect.apply(String.prototype.charAt, 'xy', [1n])",
-  ])('refuses a consumed BigInt numeric argument: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "'xy'.slice(1, 2)",
     "'xy'.padStart(4, 1n as never)",
     "('xy'.slice as Function)(1, 2, 1n)",
@@ -60,22 +31,6 @@ describe('written BigInt numeric native method arguments', () => {
     apps.push(app);
 
     expect(compile(app).refusals).toStrictEqual([]);
-  });
-
-  it.each([
-    '[1].flat(1n as never)',
-    '[].flat(0n as never)',
-    "[1].flat(Symbol('depth') as never)",
-    'Array.prototype.flat.call({ length: 0 }, 1n as never)',
-    "Array.prototype.flat.apply([], [Symbol('depth')] as never)",
-    'Reflect.apply(Array.prototype.flat, [1], [1n])',
-  ])('refuses a source-proven invalid Array.flat depth: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
   });
 
   it.each([

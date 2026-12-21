@@ -1,4 +1,5 @@
 import type { Rendered } from '../program.ts';
+import { invokedForCapture } from './invocation.ts';
 
 /**
  * The host's side of a shared child (`RenderedShared`): the trees a compile's cached component
@@ -43,20 +44,32 @@ export interface SharedChildCounts {
   /** Of those, trees found kept, and trees not found. */
   keptHits: number;
   keptMisses: number;
-  /** Renderings of a shared child into HTML: the server rendering of its frame. */
+  /** Renderings of a shared child into HTML: the server rendering of its frame, for a request. */
   htmlRenders: number;
+  /** Of renderings into HTML, those of a shell's capture (`shell-root.ts`), which nobody waits for. */
+  captureHtmlRenders: number;
 }
 
 /** Where the counts are held, one object for every layer of the isolate. */
 const COUNTS: unique symbol = Symbol.for('arkorlab.reactive-state.shared-children.counts');
+/** Where the frame of a shared child's rendering says it was rendered into HTML (`SharedFrame`). */
+const RENDERED: unique symbol = Symbol.for('arkorlab.reactive-state.shared-children.rendered');
 
 /**
  * The counts, one object for every layer of the isolate — the server's and the HTML renderer's —
  * which fixture-owned measurement plumbing reads without adding a package runtime route.
  */
 export function sharedChildCounts(): SharedChildCounts {
-  const held = globalThis as typeof globalThis & { [COUNTS]?: SharedChildCounts };
-  const counts = held[COUNTS] ?? {
+  const held = globalThis as typeof globalThis & {
+    [COUNTS]?: SharedChildCounts;
+    [RENDERED]?: () => void;
+  };
+  const kept = held[COUNTS];
+  if (kept !== undefined) {
+    return kept;
+  }
+  const counts = {
+    captureHtmlRenders: 0,
     htmlRenders: 0,
     keptHits: 0,
     keptMisses: 0,
@@ -64,6 +77,11 @@ export function sharedChildCounts(): SharedChildCounts {
     renders: 0,
   };
   held[COUNTS] = counts;
+  // A rendering into HTML counts as a request's, or as a capture's where the platform invoked the
+  // Function for one: the frame is the browser's half, which knows nothing of the platform.
+  held[RENDERED] = (): void => {
+    counts[invokedForCapture() ? 'captureHtmlRenders' : 'htmlRenders'] += 1;
+  };
   return counts;
 }
 
@@ -97,15 +115,14 @@ export function keepSharedTree(child: string, digest: string, tree: Rendered): v
 
 /**
  * The tree of `child`'s rendering `digest`, as the cached component renders it once: kept as the
- * root's render that named it reached its place. The cache run must reach it within `KEPT_MS`.
+ * root's render that named it reached its place; refused where none is, which no render of a root
+ * that names it leaves.
  */
 export function keptSharedTree(child: string, digest: string): Rendered {
   const counts = sharedChildCounts();
   counts.renders += 1;
-  const key = keyOf(child, digest);
-  const kept = KEPT.get(key);
-  if (kept === undefined || performance.now() - kept.at > KEPT_MS) {
-    KEPT.delete(key);
+  const kept = KEPT.get(keyOf(child, digest));
+  if (kept === undefined) {
     counts.keptMisses += 1;
     throw new Error(
       `No tree of the shared child ${child} (rendering ${digest}) is kept to render.`,

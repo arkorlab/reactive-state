@@ -1,0 +1,33 @@
+{
+  "name": "@arkorlab/fixture-next-reactive-d1",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A team's task board whose tables are a Drizzle schema of SQLite, D1's: `.reactive.tsx` components read them with Drizzle, `'use server'` operations write them, and the authority follows their change log. Locally a SQLite file stands in for D1.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app --no-share",
+    "compile:check": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app --no-share --check",
+    "db:generate": "drizzle-kit generate",
+    "dev": "reactive dev",
+    "typecheck": "pnpm typegen && tsc --noEmit",
+    "typegen": "NEXT_TELEMETRY_DISABLED=1 next typegen"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.10"
+  }
+}

@@ -1,6 +1,7 @@
 import {
   type Expression,
   isIdentifier,
+  isJsxAttribute,
   isJsxElement,
   isJsxExpression,
   isJsxFragment,
@@ -12,6 +13,7 @@ import {
   isPropertyAssignment,
   isStringLiteral,
   type JsxAttributeName,
+  type JsxAttributeLike,
   type JsxAttributes,
   type JsxChild,
   type JsxElement,
@@ -36,9 +38,92 @@ import { indentAt, literal, propertyName, reindented } from './splice.ts';
 
 export type Jsx = JsxElement | JsxFragment | JsxSelfClosingElement;
 
+/** The host elements whose literal markup can surround a client part on the server. */
+const HOSTS = new Set([
+  'article',
+  'aside',
+  'b',
+  'div',
+  'em',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'i',
+  'label',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'section',
+  'small',
+  'span',
+  'strong',
+  'ul',
+]);
+
+export function isStructuralHost(name: string): boolean {
+  return HOSTS.has(name);
+}
+
+const LITERAL_ATTRIBUTES = new Set([
+  'className',
+  'dir',
+  'hidden',
+  'htmlFor',
+  'id',
+  'lang',
+  'role',
+  'title',
+]);
+
+/** A markup attribute whose value needs no binding or special React behavior. */
+export function literalAttribute(attribute: JsxAttributeLike): boolean {
+  if (!isJsxAttribute(attribute) || !isIdentifier(attribute.name)) return false;
+  const { initializer, name } = attribute;
+  return (
+    (initializer === undefined || isStringLiteral(initializer)) &&
+    (LITERAL_ATTRIBUTES.has(name.text) ||
+      name.text.startsWith('data-') ||
+      name.text.startsWith('aria-'))
+  );
+}
+
+/** The tag name when a cut may preserve all of its attributes verbatim. */
+export function literalTagName(element: JsxElement | JsxSelfClosingElement): string | undefined {
+  const tag = isJsxElement(element) ? element.openingElement : element;
+  return isIdentifier(tag.tagName) &&
+    tag.typeArguments === undefined &&
+    tag.attributes.properties.every((attribute) => literalAttribute(attribute))
+    ? tag.tagName.text
+    : undefined;
+}
+
 /** Whether `node` is JSX: an element, or a fragment. */
 export function isJsx(node: Node): node is Jsx {
   return isJsxElement(node) || isJsxSelfClosingElement(node) || isJsxFragment(node);
+}
+
+/**
+ * Where `child`, of an element or a fragment, starts: where what stands before it ends, so that the
+ * white space a text starts with is the text's. A client that renders a run of children writes them
+ * from there (`siblings`), and the view that renders the client in their place, all before it.
+ */
+export function childStart(child: JsxChild): number {
+  return child.pos;
+}
+
+/** JSX whitespace and comments may disappear from the rendered child sequence. */
+export function isRenderedChild(child: JsxChild): boolean {
+  if (isJsxText(child)) return jsxTextChild(child.text) !== undefined;
+  return (
+    !isJsxExpression(child) || child.expression !== undefined || child.dotDotDotToken !== undefined
+  );
 }
 
 /** What JSX is rendered with. */

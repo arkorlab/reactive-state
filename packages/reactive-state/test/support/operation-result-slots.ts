@@ -1,8 +1,11 @@
+import { eq } from 'drizzle-orm';
+
 import type { AuthorityEngine } from '../../src/authority/engine.ts';
 import type { Application, Stats } from '../../src/authority/model.ts';
 import type { OperationReceipt } from '../../src/program.ts';
-import { db } from './app/db.ts';
-import { application, BUILD } from './program.ts';
+import { orm } from './todo-app/db.ts';
+import { application, BUILD } from './todo-app/programs.ts';
+import { todos } from './todo-app/schema.ts';
 
 /** Both a fresh result and its unchanged application-owned source. */
 interface ResultFixture {
@@ -10,12 +13,16 @@ interface ResultFixture {
   readonly expected: unknown;
   readonly calls: string[];
   readonly native: Readonly<{ text?: string | undefined; error?: string }>;
-  readonly revision?: number;
+  /** Whether the operation writes a row of the application's tables before it answers. */
+  readonly commit?: boolean;
   readonly valid?: boolean;
   readonly strict?: boolean;
 }
 
-/** An operation result made only after its optional transaction has committed. */
+/**
+ * An operation result made only after its optional write of the test application's tables, a
+ * statement of its Drizzle, has landed.
+ */
 export function resultApplication(
   result: unknown,
   commit: boolean,
@@ -24,9 +31,7 @@ export function resultApplication(
   const answer = async () => {
     runs += 1;
     if (commit) {
-      await db.transaction(async () => {
-        await db.todos.update('t1', { title: 'Result committed' });
-      });
+      await orm.update(todos).set({ title: 'Result committed' }).where(eq(todos.id, 't1'));
     }
     return result;
   };
@@ -34,6 +39,16 @@ export function resultApplication(
     options: { ...application, operations: { 'test/result-slots': { answer } } },
     runs: () => runs,
   };
+}
+
+/**
+ * The commits an engine of the test application counts once the operation ran: the first read of
+ * the log, as it was opened, and the operation's write of a row, which the log tells of. An
+ * operation of the application's tables answers no revision of its own (`committedRevision:
+ * null`), whether it wrote a row or not: the count is what tells a case that writes.
+ */
+export function commitsAfter(commit: boolean): number {
+  return commit ? 2 : 1;
 }
 
 /** Both the initial response and the persisted response of the same operation. */
@@ -99,7 +114,7 @@ export const operationResultCases: readonly {
       });
       return {
         calls,
-        revision: 1,
+        commit: true,
         expected: [null],
         strict: false,
         native: { error: 'Inherited operation result' },

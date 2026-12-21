@@ -15,7 +15,7 @@ import type { DrizzleD1Follow } from './sqlite/follow.ts';
 /**
  * The database of a host that opens its own connections, of the follows `followDrizzle` answered —
  * of PostgreSQL's tables or of D1's, one or more: what the compile's `--database` names, declared
- * by `database()`, so that the authority reads it as it reads any. Each follow brings its own
+ * by `database()` of the follows' tables, which the authority reads. Each follow brings its own
  * store, which the authority makes as it starts of the connection the follow's `client` was last
  * given, and reads the follow's log through. No connection is opened, listened to or pruned here:
  * the host does each, as it opened them.
@@ -49,8 +49,8 @@ type RowsOf<T> = T extends { readonly rows: TableRows<infer C, infer R> }
 
 /**
  * The database `followedDb` answers, and `reactiveDb`: of each table of the follows' schemas, the
- * row a condition names, and nothing else. The application reads and writes the tables with its
- * Drizzle: `db.<table>.get`, `findMany` and `count` are faults of such a table.
+ * row a condition names, and nothing else: the application reads and writes the tables with its
+ * Drizzle.
  */
 export type FollowedDatabase<T> = AnyDatabase & {
   readonly [K in keyof T as T[K] extends { readonly rows: TableRows } ? K : never]: RowsOf<T[K]>;

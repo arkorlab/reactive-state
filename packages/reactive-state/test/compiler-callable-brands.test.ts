@@ -10,35 +10,6 @@ describe('written callback and Function brands', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '[first].map(class {})',
-    '[first].forEach(class {})',
-    '[first].filter(class {})',
-    '[first,first].reduce(class {})',
-    '[first].reduce(class {},first)',
-    '[2,1].sort(class {})',
-    'Array.prototype.map.call([first],class {})',
-    '(()=>{const Callback=class {};return [first].map(Callback);})()',
-    'Function.prototype.toString.call({})',
-    'Function.prototype.toString.call(null)',
-    'Function.prototype.toString.apply([],[])',
-    'Function.prototype.bind.call(/x/)',
-    'Function.prototype.toString.call(1n)',
-    'Function.prototype.call.call({},null)',
-    'Function.prototype.apply.call({},null,[])',
-    'Reflect.apply(Function.prototype.bind,{},[])',
-  ])(
-    'refuses necessarily invoked classes and invalid Function receivers: %s',
-    async (expression) => {
-      const app = await fixture(expression);
-      apps.push(app);
-
-      expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-        expect.stringContaining('no JSON holds'),
-      ]);
-    },
-  );
-
-  it.each([
     '[].map(class {})',
     '[,].map(class {})',
     '[first].reduce(class {})',

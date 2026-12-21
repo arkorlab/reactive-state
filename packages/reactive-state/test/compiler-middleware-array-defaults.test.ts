@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { checkContextDefaults } from '../src/compiler/middleware-alike.ts';
 import { contextOf } from '../src/compiler/middleware-reads.ts';
+import type { Readings } from '../src/compiler/readings.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 /**
@@ -25,6 +26,19 @@ interface Row {
 
 const fail = (reason: string): never => {
   throw new Error(reason);
+};
+
+/**
+ * What answers of what both parts bind that the code may write: nothing, as the rows are of what each
+ * part evaluates alone.
+ */
+const UNWRITTEN: Readings['middleware'] = {
+  writtenConstant: () => {
+    // No constant is written.
+  },
+  writtenOf: () => {
+    // Nor what a name holds.
+  },
 };
 
 /** A default or a key evaluated by both parts, each of its own: refused. */
@@ -129,9 +143,8 @@ describe('a default within an array pattern of a route middleware’s context', 
     }
     try {
       checkContextDefaults(
-        contextOf(parameter.name, fail),
         { guard: (name) => row.guard.includes(name), host: (name) => row.host.includes(name) },
-        fail,
+        { context: contextOf(parameter.name, fail), fail, readings: UNWRITTEN },
       );
       return undefined;
     } catch (error) {

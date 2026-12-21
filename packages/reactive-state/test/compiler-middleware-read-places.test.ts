@@ -2,6 +2,7 @@ import { isFunctionDeclaration, isIdentifier } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { closedMiddleware } from '../src/compiler/closed-middleware.ts';
 import { contextOf, middlewareNames, placeOf, readsOf } from '../src/compiler/middleware-reads.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
@@ -14,6 +15,11 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 const fail = (reason: string): never => {
   throw new Error(reason);
 };
+
+/** What a statement reads that nothing tracks: none, of the places these rows read alone. */
+function untracked(): undefined {
+  // The rows read where a statement reads a name, not what it reads.
+}
 
 describe('the places a statement of a route middleware reads a name of its context', () => {
   let api: API;
@@ -48,8 +54,10 @@ describe('the places a statement of a route middleware reads a name of its conte
       context: contextOf(context.name, fail),
       fail,
       next: next.name,
+      readings: closedMiddleware,
       sourceFile: file.sourceFile,
       statements,
+      untracked,
     });
     const [only] = statements;
     if (only === undefined) {

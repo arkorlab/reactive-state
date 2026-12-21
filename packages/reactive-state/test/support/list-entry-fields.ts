@@ -7,7 +7,7 @@ import {
   type SiteInputs,
   type SiteItem,
 } from '../../src/program.ts';
-import { application, BUILD } from './program.ts';
+import { application, BUILD } from './todo-app/programs.ts';
 
 export const ENTRY_COMPONENT = 'test/list-entry-fields';
 

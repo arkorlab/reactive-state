@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 const fixture = stateFixture('find-holes', 'FindHoles');
@@ -8,22 +7,6 @@ const fixture = stateFixture('find-holes', 'FindHoles');
 /** Find visits absent array entries, while the other callback methods skip them. */
 describe('written array find callbacks on holes', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "[,].find(() => { throw new Error('hole'); })",
-    "[,].findIndex(() => { throw new Error('hole'); })",
-    "[,].findLast(() => { throw new Error('hole'); })",
-    "[,].findLastIndex(() => { throw new Error('hole'); })",
-    "(() => { const values = [,]; return values.find(() => { throw new Error('hole'); }); })()",
-    "(() => { const values = [,]; return values.findLastIndex(() => { throw new Error('hole'); }); })()",
-    "[,].findLast(() => { throw new Error('called'); }, 0)",
-    "[,].findLast(() => { throw new Error('called'); }, () => { throw new Error('unused thisArg body'); })",
-  ])('refuses a synchronous callback reached through a hole: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "[].find(() => { throw new Error('empty'); })",

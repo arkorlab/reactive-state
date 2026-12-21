@@ -22,7 +22,7 @@ import {
 import type { Fail } from './errors.ts';
 import type { ImportBinding } from './imports.ts';
 import { prefixDeclarations } from './prefix.ts';
-import { untrackedIn } from './reach.ts';
+import type { Readings } from './readings.ts';
 import { bindingIdentifiers, declaredWithin, isTypeOnly, type Names, walk } from './scope.ts';
 
 /**
@@ -58,6 +58,13 @@ export interface MiddlewareNames {
   readonly names: Names;
   /** Every name the file declares: a read of none of them is a global. */
   readonly declared: ReadonlySet<string>;
+  /**
+   * What `node` reads that nothing tracks, the first, of its own code alone: as the readings the
+   * loader holds answer it (`Readings.sharing.untrackedOf`).
+   */
+  readonly untracked: (node: Node) => string | undefined;
+  /** What answers what both parts bind that the code may write: the readings the loader holds. */
+  readonly readings: Readings['middleware'];
 }
 
 /** What one statement reads. */
@@ -188,11 +195,15 @@ export interface NamesInput {
   readonly context: ContextParameter | undefined;
   readonly next: Identifier;
   readonly statements: readonly Statement[];
+  /** What a statement reads that nothing tracks (`MiddlewareNames.untracked`). */
+  readonly untracked: (node: Node) => string | undefined;
+  /** What answers what both parts bind that the code may write (`MiddlewareNames.readings`). */
+  readonly readings: Readings['middleware'];
 }
 
 /** The middleware's names, its body's statements checked for a declaration that takes one. */
 export function middlewareNames(input: NamesInput): MiddlewareNames {
-  const { bindings, context, fail, next, sourceFile, statements } = input;
+  const { bindings, context, fail, next, readings, sourceFile, statements, untracked } = input;
   const declaring = [
     ...bindings.map((binding) => binding.name),
     ...contextIdentifiers(context),
@@ -222,7 +233,9 @@ export function middlewareNames(input: NamesInput): MiddlewareNames {
     imports: new Map(bindings.map((binding) => [binding.name.text, binding])),
     names,
     next,
+    readings,
     sourceFile,
+    untracked,
   };
 }
 
@@ -249,7 +262,7 @@ export function readsOf(node: Node, middleware: MiddlewareNames): StatementReads
     },
     middleware.fail,
   );
-  return { types, untracked: untrackedIn([node]), values };
+  return { types, untracked: middleware.untracked(node), values };
 }
 
 /** The names a statement declares at the body's top level. */
@@ -373,17 +386,4 @@ export function contextReads(
   }
   const own = new Set(context.kind === 'whole' ? [context.name.text] : context.properties.keys());
   return [...read].filter((name) => own.has(name));
-}
-
-/** Every name of `parts`, each once: what two parts of a middleware read, together. */
-export function unionOf(...parts: readonly (Iterable<string> | undefined)[]): Set<string> {
-  const union = new Set<string>();
-  for (const part of parts) {
-    if (part !== undefined) {
-      for (const name of part) {
-        union.add(name);
-      }
-    }
-  }
-  return union;
 }

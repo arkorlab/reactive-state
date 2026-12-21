@@ -16,6 +16,7 @@ import {
   isJsxAttribute,
   isJsxElement,
   isJsxExpression,
+  isJsxNamespacedName,
   isJsxSelfClosingElement,
   isJsxText,
   isNamedExports,
@@ -243,7 +244,7 @@ function awaitedParams(
 }
 
 /** The element `statement` returns: JSX of one element, or of one with nothing between its tags. */
-function returnedElement(
+export function returnedElement(
   statement: Statement | undefined,
 ): JsxElement | JsxSelfClosingElement | undefined {
   if (
@@ -273,8 +274,16 @@ export function tagOf(element: JsxElement | JsxSelfClosingElement): Node {
   return isJsxElement(element) ? element.openingElement.tagName : element.tagName;
 }
 
+/** Whether `element` is an intrinsic browser element (`<main>`, `<svg:g>`), not a component value. */
+export function isIntrinsicElement(element: JsxElement | JsxSelfClosingElement): boolean {
+  const tag = tagOf(element);
+  return isJsxNamespacedName(tag) || (isIdentifier(tag) && /^[a-z]/u.test(tag.text));
+}
+
 /** Each attribute of `attributes` as `name={identifier}`: the identifier read, by the name; else none. */
-function identifierAttributes(attributes: JsxAttributes): ReadonlyMap<string, string> | undefined {
+export function identifierAttributes(
+  attributes: JsxAttributes,
+): ReadonlyMap<string, string> | undefined {
   const read = new Map<string, string>();
   for (const attribute of attributes.properties) {
     if (!isJsxAttribute(attribute) || !isIdentifier(attribute.name)) {
@@ -295,6 +304,24 @@ function identifierAttributes(attributes: JsxAttributes): ReadonlyMap<string, st
 
 type Rooted = Omit<PageShape, 'beside' | 'blocking'>;
 
+/**
+ * The specifier of the default import the root tag of `element` reads: none where the tag is an
+ * intrinsic element (`<root />` of a default import named `root`), or the function's own `params`
+ * parameter or a param it destructures (`locals`) is named alike, which the tag reads in its place.
+ */
+function rootImport(
+  element: JsxElement | JsxSelfClosingElement,
+  params: string,
+  locals: ReadonlyMap<string, string>,
+  names: PageNames,
+): string | undefined {
+  const tag = tagOf(element);
+  if (!isIdentifier(tag) || isIntrinsicElement(element) || tag.text === params) {
+    return undefined;
+  }
+  return locals.has(tag.text) ? undefined : names.defaults.get(tag.text);
+}
+
 /** A body of the first shape: its params awaited and destructured, then the root of them returned. */
 function rootOfBody(body: Block, params: string, names: PageNames): Rooted | undefined {
   const [first, second, ...more] = body.statements;
@@ -306,8 +333,7 @@ function rootOfBody(body: Block, params: string, names: PageNames): Rooted | und
   if (isJsxElement(element) && !element.children.every((child) => isBlank(child))) {
     return undefined;
   }
-  const tag = tagOf(element);
-  const specifier = isIdentifier(tag) ? names.defaults.get(tag.text) : undefined;
+  const specifier = rootImport(element, params, locals, names);
   const attributes = identifierAttributes(attributesOf(element));
   if (specifier === undefined || attributes === undefined) {
     return undefined;

@@ -2,6 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Engine } from '../src/authority/index.ts';
@@ -17,8 +20,11 @@ import {
   type RouteRegistration,
   type SharedEvent,
 } from '../src/routing.ts';
-import { boolean, database, table, text } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
+import type { D1Binding } from '../src/sql/sqlite/client.ts';
+import { ownD1 } from './support/own-d1.ts';
 import { bodyOf, follow } from './support/shared-fixture.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
 /**
  * A shared view whose evaluation faults, and how it recovers: a view a commit changed is revoked
@@ -29,7 +35,10 @@ import { bodyOf, follow } from './support/shared-fixture.ts';
  * again behind the same backoff, and published once the site answers — or, given up while no page
  * followed it, made again as a page follows it once more. Against an application of its own: a note
  * every visitor is shown, whose root faults while the note says it is broken, or while the test says
- * so, and whose site answers 503 while the test says it is down.
+ * so, and whose site answers 503 while the test says it is down — its notes a table of Drizzle's in a
+ * D1 of the test's own, which the authority follows, and which an authority opened again in the
+ * same test reads too. And a view let go of while its evaluation waited in the authority's queue,
+ * which a render of a root of the test's holds: an operation holds it no more, as it runs apart.
  */
 
 const NOTE = '/notes/[id]';
@@ -49,10 +58,10 @@ interface Notes {
   readonly setBody: (body: string) => Promise<void>;
   /** Writes the note `n2`'s body, as Alice: nothing the view of the note `n1` reads. */
   readonly setOther: (body: string) => Promise<void>;
-  /** An operation that holds the authority's queue until `queueHeld.until` settles. */
-  readonly hold: () => Promise<void>;
   /** Signs Alice in again, for the operations from now on: her session lasts a day. */
   readonly signIn: () => Promise<void>;
+  /** A render, as Alice, that holds the authority's queue until `queueHeld.until` settles. */
+  readonly hold: () => Promise<void>;
   /** Closes the engine, once: when the test finishes, unless the test closed it before. */
   readonly close: () => Promise<void>;
 }
@@ -61,9 +70,11 @@ interface Notes {
 const failing = { now: false };
 /** Whether the site answers every page 503: what a test turns on and off. */
 const siteDown = { now: false };
+/** A day, by the authority's clock: past what it keeps a view nobody asks for. */
+const DAY_MS = 86_400_000;
 /**
- * What the operation `hold` says as it starts, and what it waits for, the queue held meanwhile: what
- * a test sets.
+ * What the root `components/holder` says as it starts to render, and what it waits for, the queue
+ * held meanwhile: what a test sets.
  */
 const queueHeld: { entered: () => void; until: Promise<unknown> } = {
   entered: () => {
@@ -71,34 +82,78 @@ const queueHeld: { entered: () => void; until: Promise<unknown> } = {
   },
   until: Promise.resolve(),
 };
-/** A day, by the authority's clock: past what it keeps a view nobody asks for. */
-const DAY_MS = 86_400_000;
+
+const notesTable = sqliteTable('notes', {
+  id: text().primaryKey(),
+  body: text().notNull(),
+  broken: integer({ mode: 'boolean' }).notNull(),
+});
+
+/** The D1 the notes are read and written through: the test's own, while it runs. */
+const connection: { binding?: D1Binding | undefined } = {};
+const notesFollow = followDrizzle({ notes: notesTable }, { store: 'notes' });
+const orm = drizzle(notesFollow.client(() => connection.binding) as never, {
+  schema: { notes: notesTable },
+});
+const db = followedDb(notesFollow);
+
+/** Makes the test's D1 of the notes `n1` and `n2`, unless the test made it already. */
+async function connectOnce(): Promise<void> {
+  if (connection.binding !== undefined) {
+    return;
+  }
+  connection.binding = await ownD1(
+    notesFollow,
+    [notesTable],
+    ["INSERT INTO notes VALUES ('n1', 'hello', 0), ('n2', 'other', 0)"],
+  );
+  onTestFinished(() => {
+    connection.binding = undefined;
+  });
+}
+
+/** Writes the note `id`'s `body` or `broken`: a statement of the application's Drizzle. */
+async function write(
+  id: string,
+  values: { readonly body?: string; readonly broken?: boolean },
+): Promise<void> {
+  await orm.update(notesTable).set(values).where(eq(notesTable.id, id));
+}
 
 /**
  * The application, over `filename` where given, by `clock` where given, its site rendering the
- * note's page.
+ * note's page: over the test's D1, made for its first, the log read once before it is answered.
  */
 async function notes(
   options: { readonly filename?: string; readonly clock?: () => number } = {},
 ): Promise<Notes> {
   const { clock, filename } = options;
-  const db = database(
-    { notes: table({ body: text({ maxLength: 200 }), broken: boolean() }) },
-    {
-      seed: {
-        notes: { n1: { body: 'hello', broken: false }, n2: { body: 'other', broken: false } },
-      },
-    },
-  );
+  await connectOnce();
   const note: ComponentProgram = {
     buildId: NOTE_BUILD,
     component: 'components/note',
     evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-      const found = await db.notes.get(String(props['id']));
+      const [found] = await orm
+        .select()
+        .from(notesTable)
+        .where(eq(notesTable.id, String(props['id'])));
       if (failing.now || found?.broken === true) {
         throw new Error('The note cannot be shown.');
       }
       return $.h('p', null, found?.body ?? 'none');
+    },
+    protocolVersion: PROTOCOL_VERSION,
+    updaters: {},
+    writable: [],
+  };
+  // A root of nothing read, whose render holds the queue until the test lets it go.
+  const holder: ComponentProgram = {
+    buildId: NOTE_BUILD,
+    component: 'components/holder',
+    evaluate: async (_props: Readonly<Record<string, unknown>>, $: RenderScope) => {
+      queueHeld.entered();
+      await queueHeld.until;
+      return $.h('p', null, 'held');
     },
     protocolVersion: PROTOCOL_VERSION,
     updaters: {},
@@ -118,31 +173,22 @@ async function notes(
     buildId: NOTE_BUILD,
     ...(clock !== undefined && { clock }),
     database: db,
+    externalPollMs: IDLE_POLL_MS,
     ...(filename !== undefined && { filename }),
     operations: {
       'actions/notes': {
-        async hold(): Promise<void> {
-          queueHeld.entered();
-          await queueHeld.until;
-        },
         async setBroken(broken: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.notes.update('n1', { broken: broken === true });
-          });
+          await write('n1', { broken: broken === true });
         },
         async setBody(body: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.notes.update('n1', { body: String(body) });
-          });
+          await write('n1', { body: String(body) });
         },
         async setOther(body: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.notes.update('n2', { body: String(body) });
-          });
+          await write('n2', { body: String(body) });
         },
       },
     },
-    programs: [note],
+    programs: [note, holder],
     routes: [route],
   });
   let closed: Promise<void> | undefined;
@@ -165,6 +211,7 @@ async function notes(
       headers: { 'content-type': headers['rsc'] === '1' ? 'text/x-component' : 'text/html' },
     });
   });
+  await engine.poke();
   let { sessionId } = await engine.login('alice');
   let operations = 0;
   const operate = async (name: string, value: Json): Promise<void> => {
@@ -182,7 +229,11 @@ async function notes(
     close,
     engine,
     hold: async () => {
-      await operate('hold', null);
+      await engine.render(sessionId, {
+        build: NOTE_BUILD,
+        component: holder.component,
+        props: {},
+      });
     },
     setBody: async (body) => {
       await operate('setBody', body);
@@ -502,12 +553,14 @@ describe('a shared view let go of', () => {
   it('evaluates no view it let go of while its evaluation waited in the queue, nor makes its artifacts in place of the one its key holds after it', async () => {
     silenced();
     const clock = { now: Date.UTC(2026, 9, 17) };
-    const { ask, hold, setBody } = await notes({ clock: () => clock.now });
+    const { ask, engine, hold, setBody } = await notes({ clock: () => clock.now });
 
     await expect(ask()).resolves.toMatchObject({ status: 200 });
 
-    // A commit has the view evaluated again shortly, with the queue held meanwhile, a day on; a
-    // request of the note waits behind it, and the evaluation behind that, once its time comes.
+    const evaluated = (await engine.stats()).sharedEvaluations;
+    // A commit has the view evaluated again shortly, with the queue held meanwhile by a render, a
+    // day on; a request of the note waits behind it, and the evaluation behind that, once its time
+    // comes.
     await setBody('again');
     const { promise: released, resolve: release } = Promise.withResolvers<undefined>();
     const { promise: entered, resolve: enter } = Promise.withResolvers<undefined>();
@@ -517,6 +570,9 @@ describe('a shared view let go of', () => {
       },
       until: released,
     });
+    onTestFinished(() => {
+      Object.assign(queueHeld, { until: Promise.resolve() });
+    });
     const holding = hold();
     await entered;
     clock.now += 2 * DAY_MS;
@@ -525,8 +581,11 @@ describe('a shared view let go of', () => {
     release(undefined);
     await holding;
     const answer = await asking;
+    await pause(SETTLE_PASSED_MS);
 
     expect(answer).toMatchObject({ kind: 'respond', status: 200 });
     expect(bodyOf(answer)).toContain('again');
+    // The view taken in under its key alone: the one let go of is evaluated no more.
+    await expect(engine.stats()).resolves.toMatchObject({ sharedEvaluations: evaluated + 1 });
   });
 });

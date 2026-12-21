@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { AuthorityEngine } from '../../src/authority/engine.ts';
 import { MAX_CARRIED_BYTES } from '../../src/authority/json-size.ts';
 import { operationResult } from '../../src/authority/operation-results.ts';
-import { resultReceipts } from './operation-result-slots.ts';
-import { BUILD } from './program.ts';
+import { commitsAfter, resultReceipts } from './operation-result-slots.ts';
+import { BUILD } from './todo-app/build.ts';
 
 interface Snapshot {
   readonly value: unknown;
@@ -145,7 +145,11 @@ function checkSnapshot(snapshot: Snapshot, actual: unknown): void {
   expect(snapshot.descriptors).toStrictEqual(snapshot.expectedDescriptors);
 }
 
-/** The actual initial and saved operation receipts agree, including an already committed write. */
+/**
+ * The actual initial and saved operation receipts agree, including an already written row: no
+ * revision of the operation's own (`committedRevision: null`), whether it wrote one or not, and
+ * the write told by the count of commits (`commitsAfter`).
+ */
 export async function checkSnapshotReceipts(
   engine: AuthorityEngine,
   snapshot: Snapshot,
@@ -154,12 +158,12 @@ export async function checkSnapshotReceipts(
   const receipts = await resultReceipts(engine);
   checkSnapshot(snapshot, receipts.first.result);
 
-  expect(receipts.first.committedRevision).toBe(snapshot.commit === true ? 1 : null);
+  expect(receipts.first.committedRevision).toBeNull();
   expect(receipts.again).toStrictEqual({ ...receipts.first, deduplicated: true });
   expect(JSON.stringify(receipts.first.result)).toBe(JSON.stringify(receipts.again.result));
   expect({ runs: runs(), stats: receipts.stats }).toMatchObject({
     runs: 1,
-    stats: { commits: snapshot.commit === true ? 1 : 0, deduplicated: 1, operationRuns: 1 },
+    stats: { commits: commitsAfter(snapshot.commit === true), deduplicated: 1, operationRuns: 1 },
   });
 }
 
@@ -190,6 +194,8 @@ export async function checkReflectionFailure(
     name: 'answer',
     operationId: 'op-reflection',
   };
+  // After a write that may have landed, the failure is no refusal: the operation may have written
+  // the application's tables (500); of no write, it is the operation's refusal (422).
   const expected = {
     code: commit ? 'OPERATION_FAILED' : 'OPERATION_REJECTED',
     status: commit ? 500 : 422,
@@ -199,7 +205,7 @@ export async function checkReflectionFailure(
   await expect(engine.operate(sessionId, call)).rejects.toMatchObject(expected);
   expect({ runs: runs(), stats: await engine.stats() }).toMatchObject({
     runs: 1,
-    stats: { commits: commit ? 1 : 0, deduplicated: 1, operationRuns: 1 },
+    stats: { commits: commitsAfter(commit), deduplicated: 1, operationRuns: 1 },
   });
 }
 

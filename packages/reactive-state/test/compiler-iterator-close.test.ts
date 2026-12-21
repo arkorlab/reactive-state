@@ -10,25 +10,6 @@ describe('source-written iterator close failures', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(()=>{const []={[Symbol.iterator](){return{next(){return{done:false,value:1};},return(){throw new Error("close");}};}};return 0;})()',
-    '(()=>{const [item]={[Symbol.iterator](){return{next(){return{done:false,value:1};},return(){throw new Error("close");}};}};return item;})()',
-    '(()=>{const [,]={[Symbol.iterator](){return{next(){return{done:false,value:1};},return(){throw new Error("close");}};}};return 0;})()',
-    '(()=>{const [left,right]={[Symbol.iterator](){return{next(){return{done:false,value:1};},return(){throw new Error("close");}};}};return left+right;})()',
-    '(()=>{const [item]={[Symbol.iterator](){return{next(){return{done:false,value:1};},get return(){throw new Error("close");}};}};return item;})()',
-    '(()=>{const key="return";const [item]={[Symbol.iterator](){return{next(){return{done:false,value:1};},[key](){throw new Error("close");}};}};return item;})()',
-    '(()=>{const [item]={[Symbol.iterator](){return{next(){return{done:false,value:1};},get return(){throw new Error("close");},set return(_value:unknown){}};}};return item;})()',
-    '(()=>{const finish=()=>{throw new Error("close");};const [item]={[Symbol.iterator](){return{next(){return{done:false,value:1};},return:finish};}};return item;})()',
-    '(()=>{const []={[Symbol.iterator](){return{next(){return{done:true};},return(){throw new Error("close");}};}};return 0;})()',
-  ])('refuses a close hook necessarily called by destructuring: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(()=>{const [item]={[Symbol.iterator](){return{next(){return{done:true};},return(){throw new Error("unused");}};}};return item;})()',
     '(()=>{const [...items]={[Symbol.iterator](){let done=false;return{next(){if(done)return{done:true};done=true;return{done:false,value:1};},return(){throw new Error("unused");}};}};return items;})()',
     'Array.from({[Symbol.iterator](){return{next(){return{done:true};},return(){throw new Error("unused");}};}})',

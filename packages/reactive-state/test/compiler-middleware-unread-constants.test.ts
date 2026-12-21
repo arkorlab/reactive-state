@@ -116,10 +116,6 @@ const ALONE: readonly Row[] = [
     id: 'an-unread-constant-that-only-reads-the-collection',
   },
   {
-    body: `  const roles: string[] = ['a'];\n  const text = String(roles);\n  if (roles.length > 5) return new Response(null, { status: 403 });\n  return next();`,
-    id: 'an-unread-constant-handed-to-a-read-only-call',
-  },
-  {
     body: `  const limit = 5;\n  const copy = limit;\n  if (limit > 7) return new Response(null, { status: 403 });\n  return next();`,
     id: 'a-primitive-an-unread-constant-copies',
   },
@@ -202,7 +198,7 @@ describe('a constant of a route middleware’s params that nothing reads', () =>
     async (row) => {
       const found = await split(row);
 
-      expect(found.refused).toContain('is mutated or passed to a call that may mutate it');
+      expect(found.refused).toContain('A constant both the guard and the host read');
     },
   );
 

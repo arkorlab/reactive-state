@@ -28,7 +28,7 @@ import { constantNumber } from './numbers.ts';
  * The reactive components a component with state renders in its JSX — `<TodoCommands …/>` among
  * the browser's elements — and the nodes it is given (`{children}`), which the authority renders:
  * each is hoisted into a slot of the client part, which the authority's program renders with the
- * server part's values and the Client Component shows where it stood (`slotOf(part, "s0")`). What is
+ * server part's values. The generated server view or client places the slot where it stood. What is
  * hoisted is the largest expression around it that reads none of the browser's values — the
  * element, or the JSX expression it is in, condition and all — and whatever still decides in the
  * browser whether it shows reads none either: the authority renders a slot whatever the browser

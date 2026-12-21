@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import type {
@@ -5,19 +6,29 @@ import type {
   PlainRouteRegistration,
   RouteRegistration,
 } from '../routing.ts';
-import { proxyOf } from './app-route.ts';
+import { appRouteOf, instrumentationOf, proxyOf } from './app-route.ts';
+import { applicationUsesOf } from './application-modules.ts';
 import { SHARING_OFF } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
+import { instrumentationRoots } from './instrumentation-roots.ts';
+import type { ChildJudgement } from './manifest.ts';
+import { middlewareInitializationFiles } from './middleware-import-evaluation.ts';
 import { checkUnderGuard } from './middleware-order.ts';
 import { patternReads } from './middleware-reads.ts';
 import { type MiddlewareSplit, readMiddleware } from './middleware.ts';
 import type { Modules } from './modules.ts';
+import { NO_ROUTING } from './no-routing.ts';
+import { pagesEntriesOf } from './pages-routes.ts';
 import { plainRoutesOf } from './plain-routes.ts';
-import { type Facts, mergedFacts, Reach } from './reach.ts';
+import { type Facts, mergedFacts } from './reach-facts.ts';
+import { Reach } from './reach.ts';
 import { checkRoutes, type Registered } from './route-checks.ts';
 import { paramsNotGiven, type RoutingContext, shapedPage } from './route-pages.ts';
 import {
+  actualPages,
   type AppLayout,
+  boundariesOf,
+  middlewareFilesOf,
   chainOf,
   type RouteFile,
   scanApp,
@@ -27,7 +38,9 @@ import {
 } from './route-scan.ts';
 import { checkShadows } from './route-shadows.ts';
 import { type JudgedMiddleware, type Judgement, judgeRoute, type Judging } from './shareability.ts';
+import { judgeShell } from './shell-shape.ts';
 import { byCodeUnits } from './splice.ts';
+import { isScript } from './typescript.ts';
 
 /**
  * The application's routes, as a compile learns them from its app directory: each page that renders
@@ -56,10 +69,26 @@ export interface Routing {
   readonly middleware: readonly CompiledMiddleware[];
   /** The route each registered root's entry names, by the root's id. */
   readonly roots: ReadonlyMap<string, string>;
+  /**
+   * Each component's judgement as a shared child, by id, of the files the application runs
+   * (`RoutingContext.childrenOf`); none where the routes were refused before they were read.
+   */
+  readonly children?: ReadonlyMap<string, ChildJudgement>;
 }
 
-/** No routes and no middleware: an application whose app directory holds neither. */
-export const NO_ROUTING: Routing = { middleware: [], plain: [], roots: new Map(), routes: [] };
+/**
+ * Why no route of an application that reads its own sessions is a shell: a gate decides before the
+ * application's code runs, of the demo's cookie alone, and would take a signed-in visitor for none.
+ */
+const OWN_SESSIONS =
+  'the application reads its own sessions (`session`), which the edge’s gate cannot read';
+
+/** Why a route under route middleware is no shell: its delivery route answers each request. */
+const UNDER_MIDDLEWARE =
+  'route middleware is around its page, and its delivery route answers each request of it';
+
+/** Access fallback elements Next.js serializes with a route's normal Flight document. */
+const ACCESS_FALLBACKS: ReadonlySet<string> = new Set(['forbidden', 'not-found', 'unauthorized']);
 
 /** The directory a middleware's outputs are written under, in the output directory. */
 const MIDDLEWARE_DIRECTORY = 'middleware';
@@ -143,17 +172,49 @@ function refuseUnheldRoutes(
   }
 }
 
+/**
+ * What a route that is no shared view may be instead (`judgeShell`): a shell, where it was judged
+ * one — as a shell's judgement reads code (`strict`). None under route middleware: the delivery
+ * route answers every request of such a route, and asks no gate of it for a shell. None of an
+ * application's own sessions (`OWN_SESSIONS`).
+ */
+function shelledOf(
+  each: Registered,
+  routeAround: Parameters<typeof judgeShell>[0],
+  around: {
+    readonly strict: Judging;
+    readonly children: ReadonlyMap<string, ChildJudgement>;
+    readonly ownSessions: boolean;
+  },
+): ReturnType<typeof judgeShell> {
+  if (around.ownSessions) {
+    return { reason: OWN_SESSIONS };
+  }
+  if (each.chain.length > 0) {
+    return { reason: UNDER_MIDDLEWARE };
+  }
+  const given = { children: around.children, params: each.shaped.props };
+  return judgeShell(routeAround, around.strict, given);
+}
+
 /** The registration of a page of a root. */
 function registrationOf(
   each: Registered,
   layout: AppLayout,
   around: {
+    readonly appDir: string;
     readonly judging: Judging;
+    /** What a shell is judged by (`shelledOf`): `judging`'s, of a shell. */
+    readonly strict: Judging;
     readonly middleware: ReadonlyMap<string, CompiledMiddleware>;
     /** The application's proxy, by its name, where it has one (`proxyOf`). */
     readonly proxy: string | undefined;
-    /** Whether the application turned sharing off (`share: false`). */
+    readonly children: ReadonlyMap<string, ChildJudgement>;
+    /** Whether the application turned sharing off (`share: false`): no shared view, and no shell. */
     readonly unshared: boolean;
+    readonly unshelled: boolean;
+    /** Whether the application reads its own sessions (`session`): no shell. */
+    readonly ownSessions: boolean;
   },
 ): RouteRegistration {
   const { exact, name, page, root } = each.shaped;
@@ -169,6 +230,9 @@ function registrationOf(
   // given fewer is rendered for each request, the page rendering the rest of them as it will.
   const ungiven = paramsNotGiven(each.shaped);
   let judged: Judgement;
+  // What a route whose document no one artifact is may be instead: a shell, where it was judged —
+  // none of a build that shares nothing.
+  let shelled: ReturnType<typeof judgeShell> | undefined;
   if (around.unshared) {
     // Of a build that shares nothing, that is why, whatever else would have kept it private.
     judged = { reason: SHARING_OFF, shared: false };
@@ -189,7 +253,12 @@ function registrationOf(
     };
   } else if (interceptor === undefined) {
     const place = { beside: exact.beside, file: page.file };
-    judged = judgeRoute({ chain, page: place, root, wrappers }, around.judging);
+    const fallbacks = boundariesOf(around.appDir, { ...layout, pages: [page] }).filter((file) =>
+      ACCESS_FALLBACKS.has(path.basename(file, path.extname(file))),
+    );
+    const routeAround = { chain, fallbacks, page: place, root, wrappers };
+    judged = judgeRoute(routeAround, around.judging);
+    shelled = judged.shared || around.unshelled ? undefined : shelledOf(each, routeAround, around);
   } else {
     judged = {
       reason: `an intercepting route, \`${interceptor}\`, stands in for it on a navigation`,
@@ -212,26 +281,82 @@ function registrationOf(
     root,
     route: name.route,
     shared: judged.shared,
+    ...(shelled !== undefined &&
+      ('shell' in shelled ? { shell: shelled.shell } : { unshelled: shelled.reason })),
   };
 }
 
-/** The application's routes and route middleware: what `appDir` holds of them, read and judged. */
+/**
+ * Every file of the application's the authority or Next.js runs — its components, pages, layouts,
+ * route middleware, route handlers and metadata routes, what Next.js renders in a page's place, its
+ * instrumentation and its proxy, and each module the build's outputs import by a name the build was
+ * given (`registered`), whatever of the application's imports it: where a write to what a route or
+ * a shared child reads may be made, whichever route's it is. The compile's own route aside, which
+ * a compile writes and which reaches what it wrote: a compile reads the same before and after one.
+ */
+export function filesRun(
+  layout: AppLayout,
+  {
+    appDir,
+    components,
+    modules,
+    registered,
+  }: Pick<RoutingContext, 'appDir' | 'components' | 'modules' | 'registered'>,
+  middleware: Iterable<MiddlewareSplit>,
+): readonly string[] {
+  const own = appRouteOf(appDir);
+  const beside = [proxyOf(appDir)].flatMap((file) => (file === undefined ? [] : [file]));
+  const pages = actualPages(layout);
+  return [
+    ...components.map((each) => each.component.sourceFile.fileName),
+    // A named slot's `default` runs beside an actual page's chain alone (`boundariesOf`).
+    ...pages.map((page) => page.file),
+    ...new Set(
+      pages.flatMap((page) => wrappersOf(page.directory, layout).map((wrapper) => wrapper.file)),
+    ),
+    ...pagesEntriesOf(appDir),
+    ...middlewareFilesOf(layout),
+    // Generated registries import selected parts even without an active middleware call.
+    // Their runtime dependencies initialize while an orphan body remains uncalled.
+    ...[...middleware].flatMap((split) => {
+      return middlewareInitializationFiles(split, split.names, split.contextType?.reads).filter(
+        (file) => isScript(file),
+      );
+    }),
+    ...layout.handlers.flatMap((handler) => (handler.file === own ? [] : [handler.file])),
+    ...layout.metadata.map((each) => each.file),
+    ...boundariesOf(appDir, layout),
+    ...instrumentationRoots(instrumentationOf(appDir), modules),
+    ...beside,
+    ...registered,
+  ].map((file) => realpathSync(file));
+}
+
+/**
+ * The application's routes and route middleware: what `appDir` holds of them, read and judged — by
+ * the answerer `context` gives (`RoutingContext.sharing`), or the loader's.
+ */
 export function scanRouting(context: RoutingContext): Routing {
-  const { appDir, attempt, components, database, modules, outDir } = context;
-  const layout = scanApp(appDir, outDir);
+  const { appDir, attempt, childrenOf, components, database, modules, outDir, sharing } = context;
+  const layout = context.layout ?? scanApp(appDir, outDir);
   for (const file of layout.misnamed) {
     attempt(() => refuseMisnamed(file, modules));
   }
   refuseUnheldRoutes(layout, context);
-  const reach = new Reach(modules, database);
-  const middleware = new Map<string, CompiledMiddleware>();
   const files = [...layout.middleware].toSorted(([a], [b]) => byCodeUnits(a, b));
-  for (const [id, file] of files) {
-    const split = attempt(() => readMiddleware({ file, id, modules }));
-    if (split !== undefined) {
-      middleware.set(id, compiledMiddleware(split, reach));
-    }
-  }
+  const splits = files.flatMap(([id, file]) => {
+    const split = attempt(() => readMiddleware({ file, id, modules, sharing }));
+    return split === undefined ? [] : [split];
+  });
+  // Every file the application runs is known before any judgement reads a module, a guard's first:
+  // a formal of a function another module imports holds the client by every call of it in them. A
+  // build that shares nothing reads them where it did, of no such formal (`share: false`).
+  const given = context.unshared === true ? undefined : filesRun(layout, context, splits);
+  const uses = applicationUsesOf(modules);
+  const reach = new Reach(modules, database, given, { sharing, uses });
+  const middleware = new Map<string, CompiledMiddleware>(
+    splits.map((split) => [split.id, compiledMiddleware(split, reach)]),
+  );
   // What a middleware runs before `next` runs ahead of every guard around it, as the source runs it.
   for (const [id, compiled] of middleware) {
     const outer = chainOf(id, layout).flatMap((each) => {
@@ -249,18 +374,45 @@ export function scanRouting(context: RoutingContext): Routing {
     return shaped === undefined ? [] : [{ chain: chainOf(page.directory, layout), shaped }];
   });
   const checked = attempt(() => {
-    checkRoutes(registered, { layout, middleware, modules });
+    checkRoutes(registered, { appDir, layout, middleware, modules });
     return true;
   });
   if (checked === undefined) {
     return NO_ROUTING;
   }
-  const judging: Judging = { components: compiled, judged: new Map(), modules, reach };
+  const ran = given ?? filesRun(layout, context, splits);
+  // The routes' `Reach` reads the children too: the same files, read as the routes read them, whose
+  // walk of what the application writes is the most of what a compile does.
+  const children = childrenOf(ran, reach);
+
+  const judging: Judging = {
+    components: compiled,
+    judged: context.judged ?? new Map<string, Facts>(),
+    modules,
+    reach,
+    roots: ran,
+  };
+  const strict: Judging = { ...judging, judged: new Map(), shell: true };
   const proxied = proxyOf(appDir);
   const proxy = proxied === undefined ? undefined : path.basename(proxied);
   const unshared = context.unshared === true;
+  const unshelled = context.unshelled === true;
+  const ownSessions = context.ownSessions === true;
   const routes = registered
-    .map((each) => registrationOf(each, layout, { judging, middleware, proxy, unshared }))
+    .map((each) => {
+      const around = {
+        appDir,
+        children,
+        judging,
+        middleware,
+        ownSessions,
+        proxy,
+        strict,
+        unshared,
+        unshelled,
+      };
+      return registrationOf(each, layout, around);
+    })
     .toSorted((a, b) => byCodeUnits(a.route, b.route));
   const roots = new Map<string, string>();
   for (const route of routes) {
@@ -281,5 +433,5 @@ export function scanRouting(context: RoutingContext): Routing {
   attempt(() => {
     checkShadows(delivered, { appDir, layout, modules });
   });
-  return { middleware: [...middleware.values()], plain, roots, routes };
+  return { children, middleware: [...middleware.values()], plain, roots, routes };
 }

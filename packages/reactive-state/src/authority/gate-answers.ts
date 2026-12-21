@@ -92,6 +92,14 @@ const UNAVAILABLE_PAGE =
 export const PASS: GateAnswer = Object.freeze({ kind: 'pass' });
 /** `PASS`, for the authority's own request for a generation's artifact (`GENERATION_HEADER`). */
 export const GENERATION_PASS: GateAnswer = Object.freeze({ generation: true, kind: 'pass' });
+/** `PASS`, for the authority's own request for a shell generation's capture (`GATE_CAPTURE_HEADER`). */
+export const CAPTURE_PASS: GateAnswer = Object.freeze({ capture: true, kind: 'pass' });
+
+/**
+ * `PASS`, of a shell route: its gate decides a request that takes a shell alone, and says so, for
+ * its host to let any other request of the route go on unasked (`GATE_SCOPE_HEADER`).
+ */
+export const DOCUMENTS_PASS: GateAnswer = Object.freeze({ documents: true, kind: 'pass' });
 
 function base64(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64');
@@ -272,7 +280,7 @@ export function artifactAnswer(artifact: StoredArtifact, request: GateRequest): 
 }
 
 /** The profile of the artifact a representation is answered with; none for a prefetch. */
-export function profileOf(representation: Representation): Profile | undefined {
+export function profileOf(representation: Representation): Exclude<Profile, 'shell'> | undefined {
   if (representation === 'prefetch') {
     return undefined;
   }

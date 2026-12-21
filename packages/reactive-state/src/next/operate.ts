@@ -18,8 +18,8 @@ import { expireKeptRootsOf } from './kept.ts';
 
 /**
  * A server operation, as the `'use server'` stub a compile writes in place of the application's
- * own runs it (`<out>/actions/…`): the authority runs the application's function, in a transaction,
- * as the session's user; this sends it there.
+ * own runs it (`<out>/actions/…`): the authority runs the application's function as the session's
+ * user; this sends it there.
  *
  * The operation's id is made here, on the application's server, never by the browser: a Server
  * Function's arguments are the browser's to choose, and an id it chose could name another session's
@@ -113,9 +113,9 @@ function formOf(form: FormData, where: string, budget: JsonBudget): (readonly [s
 
 /**
  * An argument as it crosses to the authority: a form's text fields, or JSON as it is — within what
- * `budget` has left of the JSON one request carries, which the arguments of a call are counted
- * against together: an object a caller's arguments hold many times over is counted each time, in
- * one argument or across them.
+ * `budget` has left of the JSON one request carries, and of the values the authority's text of the
+ * arguments could hold, which the arguments of a call are counted against together: an object a
+ * caller's arguments hold many times over is counted each time, in one argument or across them.
  */
 function encodeArgument(argument: unknown, index: number, budget: JsonBudget): OperationArgument {
   const where = `Argument ${String(index + 1)}`;
@@ -313,7 +313,9 @@ async function callOf(
   session: SessionId,
   prepare: OperationPreparation | undefined,
 ): Promise<OperationCall> {
-  if (prepare === undefined) return call;
+  if (prepare === undefined) {
+    return call;
+  }
   if (session === null || typeof session === 'string' || session.expires <= Date.now()) {
     throw operationError({
       failure: {
@@ -351,7 +353,8 @@ export async function operate(
   if (prepareOperation !== undefined && source === undefined) {
     throw new TypeError('prepareOperation requires an application session source.');
   }
-  // The arguments share one count of values, as many as the authority's text of them could hold.
+  // The arguments share one budget: the JSON one request carries, their forms' bytes counted in it,
+  // and as many values as the authority's text of them could hold.
   const budget = jsonBudget(REQUEST_LIMITS.arguments);
   const encoded: OperationCall = {
     args: args.map((argument, index) => encodeArgument(argument, index, budget)),

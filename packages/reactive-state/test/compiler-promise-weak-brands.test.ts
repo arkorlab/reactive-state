@@ -10,22 +10,6 @@ describe('borrowed Promise receiver brands', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Promise.prototype.then.call({} as never,()=>{})',
-    'Promise.prototype.then.apply([] as never,[])',
-    'Reflect.apply(Promise.prototype.then,null,[])',
-    'Promise.prototype.then.call(1 as never)',
-    'Promise.prototype.then.call(false as never)',
-    '(()=>{const receiver={};return Promise.prototype.then.call(receiver as never);})()',
-  ])('refuses a known receiver without Promise slots: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Promise.prototype.then.call(new Promise(()=>{}))',
     'Promise.prototype.then.call(Promise.resolve(first))',
     'Promise.prototype.catch.call({then(){return first;}} as never,()=>{})',

@@ -4,9 +4,11 @@
  * how it applies a change of that session a server operation asks for (`--session-change`), how it
  * prepares a server operation (`--prepare-operation`), the private cache a root renders inside for
  * a link's prefetch to carry it (`--prefetch`), whether the deployment's cache keeps that render
- * too, by the reader's session (`--prefetch-cache`), and
- * whether anything is shared at all (`--no-share`). Each changes what the compile writes around the
- * components, and nothing of how it reads them: given none, it writes what it wrote before any was.
+ * too, by the reader's session (`--prefetch-cache`), whether anything is shared at all
+ * (`--no-share`), and whether an authority runs at all (`--no-authority`). Each changes what the
+ * compile writes around the components, and nothing of how it reads them — but `--no-authority`,
+ * which refuses what only the authority runs besides: given none, it writes what it wrote before
+ * any was.
  */
 
 import { type CacheLifeValues, cacheLifeProfiles, profileLife } from './cache-life.ts';
@@ -46,6 +48,12 @@ export interface HostOptions {
    * shows renders alike.
    */
   readonly share?: false | undefined;
+  /**
+   * `false` where the application runs no authority (`authority: false`): its framework renders
+   * each component's server part itself, and none of the authority's options is given. Left out, the
+   * authority renders them.
+   */
+  readonly authority?: false | undefined;
 }
 
 /** Why nothing is shared of a build whose application turned sharing off (`share: false`). */

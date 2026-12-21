@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { AuthorityErrorEvent } from '../src/authority/error-hook.ts';
-import { Engine } from '../src/authority/node-engine.ts';
 import {
   type ComponentProgram,
   type Json,
@@ -15,11 +14,12 @@ import {
   PROTOCOL_VERSION,
 } from '../src/program.ts';
 import { prepared } from '../src/server/index.ts';
-import { application, BUILD } from './support/program.ts';
+import { opened as openedEngine } from './support/todo-app/engine.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
 
 /**
  * `prepared()`: what the application's own server prepared for a server operation is read by the
- * operation, in its transaction too, and by nothing else; the authority keeps none of it.
+ * operation and by nothing else; the authority keeps none of it.
  */
 
 const MODULE = 'actions/prepared';
@@ -55,19 +55,11 @@ const probeProgram: ComponentProgram = {
   writable: [],
 };
 
-/** An authority of the test application, at `filename` where given, and a session of Alice's. */
-async function opened(
-  filename?: string,
-  options: Partial<ConstructorParameters<typeof Engine>[0]> = {},
-) {
-  const engine = new Engine({
-    ...application,
+/** An authority of the test application, and a session of Alice's. */
+async function opened(options: Parameters<typeof openedEngine>[0] = {}) {
+  const engine = await openedEngine({
     programs: [...application.programs, probeProgram],
-    ...(filename !== undefined && { filename }),
     ...options,
-  });
-  onTestFinished(async () => {
-    await engine.close();
   });
   const { sessionId } = await engine.login('alice');
   const operate = async (
@@ -137,14 +129,6 @@ describe('an operation that reads its preparation', () => {
     expect((await operate('wasPrepared')).result).toBe(false);
   });
 
-  it('reads it inside its transaction too', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('readInTransaction', { prepared: { inside: true } });
-
-    expect(receipt.result).toStrictEqual({ inside: true });
-  });
-
   it('answers the first receipt to a resend of the id with another preparation, and runs once', async () => {
     const { engine, operate } = await opened();
 
@@ -164,10 +148,11 @@ describe('what the authority keeps', () => {
       await rm(dir, { force: true, recursive: true });
     });
     const filename = path.join(dir, 'authority.sqlite');
-    const { engine, operate } = await opened(filename);
+    const { engine, operate } = await opened({ filename });
 
     await operate('wasPrepared', { operationId: 'op-kept', prepared: { secret: MARKER } });
-    await operate('readInTransaction', { operationId: 'op-tx', prepared: null });
+    // `echo` where the old application read inside `db.transaction`, of which D1 holds none.
+    await operate('echo', { operationId: 'op-tx', prepared: null });
     const failed = await rejection(
       operate('readThenThrow', { operationId: 'op-failed', prepared: { secret: MARKER } }),
     );
@@ -195,7 +180,7 @@ describe('what the authority keeps', () => {
 
   it('tells onError of module, name and operation id alone', async () => {
     const told: AuthorityErrorEvent[] = [];
-    const { operate } = await opened(undefined, {
+    const { operate } = await opened({
       onError: (_error, event) => {
         told.push(event);
       },

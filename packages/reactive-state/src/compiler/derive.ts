@@ -180,6 +180,7 @@ export class Derivation {
       case 'setter': {
         return this.#refuse(at.origin, unread(identifier.text, entry.kind));
       }
+      case 'file':
       case 'import':
       case 'intrinsic':
       case 'module':
@@ -385,6 +386,7 @@ export class Derivation {
         this.#hookImport(identifier, entry.binding, reaching);
         return;
       }
+      case 'file':
       case 'intrinsic':
       case 'module':
       case 'node':

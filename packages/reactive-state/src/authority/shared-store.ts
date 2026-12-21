@@ -39,6 +39,9 @@ export interface StoredView {
   readonly observed: number;
 }
 
+/** Of which deployment a stored artifact is, and when it was made (`StoredArtifact`). */
+export type ArtifactStamp = Pick<StoredArtifact, 'created' | 'deployment'>;
+
 export interface StoredArtifact {
   readonly view: string;
   readonly generation: number;
@@ -185,6 +188,19 @@ export class SharedStore {
       this.#sql.run('DELETE FROM artifacts WHERE view = ?', key);
       this.#sql.run('DELETE FROM views WHERE key = ?', key);
     });
+  }
+
+  /** Of which deployment an artifact is, and when it was made — what the gate fits a question to. */
+  stampOf(view: string, generation: number, profile: Profile): ArtifactStamp | undefined {
+    const row = this.#sql.get(
+      'SELECT created, deployment FROM artifacts WHERE view = ? AND generation = ? AND profile = ?',
+      view,
+      generation,
+      profile,
+    );
+    return row === undefined
+      ? undefined
+      : { created: integer(row, 'created'), deployment: text(row, 'deployment') };
   }
 
   artifact(view: string, generation: number, profile: Profile): StoredArtifact | undefined {

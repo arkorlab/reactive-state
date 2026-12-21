@@ -240,6 +240,14 @@ describe('the settings a text changes beyond its transaction', () => {
 describe('the settings a text changes that the session’s string syntax makes hard to read', () => {
   // A backslash in a plain string is a letter of it where `standard_conforming_strings` is on, and
   // may end it where it is off; before a first render asks, it is not known on.
+  it('requires a known string syntax for a literal ending in a single backslash', () => {
+    const sql = String.raw`SELECT 'a\'`;
+
+    expect(changesSession(sql, false)).toBe(true);
+    expect(leavesSession(sql, false)).toBe(true);
+    expect(changesSession(sql, true)).toBe(false);
+  });
+
   it.each([
     [String.raw`SET application_name = 'a\b'`, false],
     [String.raw`SELECT set_config('application_name', 'a\b', false)`, false],
@@ -583,8 +591,15 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
     ],
     ["DO LANGUAGE 'plpgsql' $$ BEGIN PERFORM 1; END $$", false, false],
     ['DO $$ BEGIN PERFORM 1; END $$ LANGUAGE plpgsql', false, false],
+    ['DO LANGUAGE "plpgsql" $$ BEGIN NULL; END $$', false, false],
+    ['DO LANGUAGE plpython3u $$pass$$', true, true],
+    ['DO $$return;$$ LANGUAGE "plperl"', true, true],
+    ["DO LANGUAGE 'plperl' $$return;$$", true, true],
     // Honest blocks: DDL, rows.
     ['DO $$ BEGIN CREATE TABLE IF NOT EXISTS staged (id int); END $$', false, false],
+    ['DO $$ BEGIN CREATE TABLE execute (id int); END $$', false, false],
+    ['DO $$ BEGIN UPDATE tasks SET execute = 1; END $$', false, false],
+    ['DO $$ BEGIN PERFORM t.execute FROM tasks t; END $$', false, false],
     [
       "DO $$ BEGIN INSERT INTO tasks VALUES ('x', 'y') ON CONFLICT DO NOTHING; END $$",
       false,
@@ -634,11 +649,19 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
       await expect(tracked.query("DO 'BEGIN SET application_name = ''x''; END'")).rejects.toThrow(
         /one connection/u,
       );
+      await expect(tracked.query('DO LANGUAGE plpython3u $$pass$$')).rejects.toThrow(
+        /one connection/u,
+      );
       // What it builds as it runs may be a setting, which the text does not say.
       await expect(
         tracked.query("DO $$ BEGIN EXECUTE 'CREATE TABLE staged (id int)'; END $$"),
       ).rejects.toThrow(/one connection/u);
       await expect(tracked.query('DO $$ BEGIN PERFORM 1; END $$')).resolves.toBeDefined();
+      await expect(
+        tracked.query(
+          'DO $$ BEGIN CREATE TABLE execute (execute int); UPDATE execute SET execute = 1; END $$',
+        ),
+      ).resolves.toBeDefined();
       await expect(
         tracked.query("DO $$ BEGIN UPDATE tasks SET title = 'y' WHERE id = 'a'; END $$"),
       ).resolves.toBeDefined();

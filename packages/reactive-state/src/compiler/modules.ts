@@ -1,42 +1,45 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 
-import {
-  type CallExpression,
-  type ExportDeclaration,
-  type ImportDeclaration,
-  isCallExpression,
-  isExportDeclaration,
-  isExpressionStatement,
-  isExternalModuleReference,
-  isIdentifier,
-  isImportDeclaration,
-  isImportEqualsDeclaration,
-  isJsxElement,
-  isJsxFragment,
-  isJsxSelfClosingElement,
-  isStringLiteral,
-  type Node,
-  type SourceFile,
-  SyntaxKind,
-} from 'typescript/ast';
+import type { SourceFile } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 
+import { aliasesTypes, nearestTsconfig, resolveAliasFiles } from '../authority/aliases.ts';
+import { defaultReadings } from './answering-readings.ts';
+import { GENERATED, isGeneratedFile } from './app-route.ts';
+import { Configurations } from './configurations.ts';
+import { COMPONENT_SUFFIX, FRAMEWORK } from './module-names.ts';
 import {
-  type Aliases,
-  aliasesOf,
-  NO_ALIASES,
-  nearestTsconfig,
-  resolveAliasFiles,
-} from '../authority/aliases.ts';
-import { isGeneratedFile } from './app-route.ts';
-import { isErased, readsCodeGlobal } from './code-globals.ts';
-import { literalSpecifier } from './load-specifiers.ts';
-import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
-import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
-import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
-import { unsettledIn } from './settled.ts';
+  hookLinksResolution,
+  isPathSpecifier,
+  moduleFile,
+  type ModuleResolution,
+  packageDependencyResolution,
+  packageManifestResolution,
+  realFile,
+  typesResolution,
+  usesReactPackage,
+} from './module-resolutions.ts';
+import { moduleSummary, type ModuleSummary } from './module-summary.ts';
+import {
+  containsDirectory,
+  directoryMatcher,
+  OPERATION_STUB_PROLOGUE,
+  realLocation,
+} from './operation-output-paths.ts';
+import {
+  browserMapped,
+  dependencyManifest,
+  installedManifest,
+  type InstalledPackage,
+  installedPackage,
+  ManifestStore,
+  packageFiles,
+  type Side,
+} from './packages.ts';
+import type { Readings } from './readings.ts';
+import { rememberSourceModules } from './source-modules.ts';
 import { TypeSession } from './type-checker.ts';
 import { checkSyntax, isScript, parseModule } from './typescript.ts';
 
@@ -47,7 +50,7 @@ import { checkSyntax, isScript, parseModule } from './typescript.ts';
  * - `component`: a `.reactive.tsx` component, which renders as an element;
  * - `operations`: a `'use server'` module, whose functions a page calls through the authority;
  * - `client`: a `'use client'` module, the browser's, whose components the host renders by name;
- * - `hooks`: a module of custom hooks, which import `framework/react`;
+ * - `hooks`: a module of custom hooks, which import `@arkorlab/reactive-state`;
  * - `shared`: a module of the application's that runs anywhere, the same on every side — its own
  *   imports only other such modules, or types, and it makes no code of text (`holdsRunTime`) —
  *   which the authority, an update and the browser may all read;
@@ -80,22 +83,10 @@ export interface ModuleClass {
   /**
    * Of a `shared` module, what makes its code answer otherwise each time, or on each side, it runs —
    * of chance, of the time, of where it runs, of what it keeps between calls — its own, or a shared
-   * module's it imports (`settled.ts`); none of one of what it is given alone.
+   * module's it imports (`closed-settled.ts`); none of one of what it is given alone.
    */
   readonly unsettled?: string | undefined;
 }
-
-/** The suffix a component's file carries, which its id is named without. */
-export const COMPONENT_SUFFIX = '.reactive.tsx';
-
-/**
- * The suffix of a `'use server'` module's file the authority registers though nothing imports it,
- * which its id keeps: only its extension is left out, as any module's (`members.operations`).
- */
-export const OPERATIONS_SUFFIX = '.operations.ts';
-
-/** The module the intrinsic is imported from, which no output imports. */
-export const FRAMEWORK = 'framework/react';
 
 /** The packages whose components the host renders by name: React's and Next.js's. */
 const ELEMENT_PACKAGE = /^(?:next|react|react-dom)(?:\/|$)/u;
@@ -105,6 +96,15 @@ const SERVER_PACKAGE = /^@arkorlab\/reactive-state\/(?!(?:program|react|store)$)
 
 /** What a module that opens with a directive is, whatever it imports. */
 const DIRECTED = { 'use client': 'client', 'use server': 'operations' } as const;
+
+/** A `package.json` the compile read: its text, and where its package is linked from, where it is. */
+interface PackageRead {
+  readonly text: string;
+  readonly linked: string | undefined;
+}
+
+/** A file of the compile's output, whose directory its output loads packages from (`outputPlace`). */
+const OUTPUT_PLACE = 'manifest.json';
 
 /** Paths retain their existing package-identity classification. */
 const PATH = /^(?:\.{1,2}(?:\/|$)|\/)/u;
@@ -131,13 +131,6 @@ export interface ParsedModule {
   readonly sourceFile: SourceFile;
 }
 
-/** One import of a module, as its classification reads it. */
-interface Dependency {
-  readonly specifier: string;
-  /** Whether it brings types alone, which run nothing. */
-  readonly typeOnly: boolean;
-}
-
 /** What a module of no directive is, by what it imports: shared, the authority's, or one side's. */
 type DependedKind = 'package' | 'server' | 'shared';
 
@@ -155,20 +148,29 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
+  /** Whether a path is the directory the compile writes, by identity: none where none is given. */
   readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
+  /** The directory the compile writes, by its real path: what its output loads packages from. */
+  readonly #outDir: string | undefined;
+  /** Whether each directory is the output directory or inside it. */
   readonly #insideOutput = new Map<string, boolean>();
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
   readonly #kinds = new Map<string, ModuleKind>();
-  readonly #aliases = new Map<string, Aliases>();
   readonly #resolved = new Map<string, string | null>();
   readonly #targets = new Map<string, ModuleClass>();
   readonly #resolutions = new Map<string, ModuleResolution>();
+  readonly #configs = new Configurations(this.#resolutions);
+  readonly #inspected = new Map<string, string>();
   /** What each specifier names on each side, from each directory (`identities`). */
   readonly #identities = new Map<string, readonly string[]>();
   /** The manifests the compile's lookups read through `packages.ts`, each read once. */
   readonly #manifests = new ManifestStore();
+  /** Each `package.json` a listed library's version was read of (`installedAt`), with its text. */
+  readonly #packageReads = new Map<string, PackageRead>();
+  /** Each package installed, by the directory, or the package, it was looked up from and its name. */
+  readonly #installed = new Map<string, InstalledPackage | undefined>();
   /** The files whose kind is being read: one read again is read through a cycle of imports. */
   readonly #reading = new Set<string>();
   /** Each file whose kind its imports made, which a cycle may raise once its other kinds are known. */
@@ -177,28 +179,64 @@ export class Modules implements Disposable {
   #cycled = false;
   /** What makes each shared file answer otherwise as it runs, read once: none of a settled one. */
   readonly #unsettled = new Map<string, { readonly reason: string | undefined }>();
+  /** What each shared file's own code says of it, read once however many modules reach it. */
+  readonly #ownUnsettled = new Map<string, { readonly reason: string | undefined }>();
   /** The compile's programs, which the checker reads the modules' declared types in. */
   readonly #types: TypeSession;
+  /** What answers the compile's questions of the application's code (`readings.ts`). */
+  readonly readings: Readings;
 
-  /** `outDir`, where given, is where the compile writes: none of it is an input of the checker's. */
-  constructor(api: API, srcDir: string, outDir?: string) {
+  /**
+   * `outDir`, where given, is where the compile writes: none of it is an input of the checker's.
+   * `readings`, where given, answers what the compile asks of the application's code in place of
+   * what answers by default (`defaultReadings`).
+   */
+  constructor(api: API, srcDir: string, outDir?: string, readings: Readings = defaultReadings()) {
     this.#api = api;
     this.#srcDir = srcDir;
+    this.readings = readings;
     this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
+    this.#outDir = outDir === undefined ? undefined : realLocation(outDir);
     this.#types = this.#stack.use(
       new TypeSession(api, outDir, (specifier, importer) => {
-        this.resolve(specifier, importer);
+        this.resolveTypes(specifier, importer);
       }),
     );
   }
 
+  /** What `file`'s own code answers otherwise by as it runs (`unsettledIn`), read once of it. */
+  #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
+    let own = this.#ownUnsettled.get(file);
+    if (own === undefined) {
+      own = { reason: this.readings.shared.unsettledIn(sourceFile) };
+      this.#ownUnsettled.set(file, own);
+    }
+    return own.reason;
+  }
+
+  /** A generated stub is an output, even where an application's page imports it. */
+  #operationOutput(file: string): boolean {
+    const matches = this.#isOutputDirectory;
+    if (matches === undefined || !file.endsWith('.ts')) return false;
+    const directory = path.dirname(file);
+    let inside = this.#insideOutput.get(directory);
+    if (inside === undefined) {
+      inside = containsDirectory(matches, directory);
+      this.#insideOutput.set(directory, inside);
+    }
+    if (!inside || !isGeneratedFile(file)) return false;
+    const text = readFileSync(file, 'utf8');
+    return text.startsWith(`${OPERATION_STUB_PROLOGUE}\n`, text.indexOf('\n') + 1);
+  }
+
   /** What a module of no directive is, by what it imports and what it holds. */
   #dependedKind(file: string, sourceFile: SourceFile): ModuleKind {
-    const dependencies = dependenciesOf(sourceFile);
-    if (dependencies.some((dependency) => dependency.specifier === FRAMEWORK)) {
+    const summary = this.summaryOf(sourceFile);
+    const { dependencies } = summary;
+    if (dependencies.some(({ specifier, typeOnly }) => specifier === FRAMEWORK && !typeOnly)) {
       return 'hooks';
     }
-    let kind: DependedKind = holdsRunTime(sourceFile) ? 'package' : 'shared';
+    let kind: DependedKind = summary.holdsRunTime ? 'package' : 'shared';
     for (const dependency of dependencies) {
       if (dependency.typeOnly) {
         continue;
@@ -232,41 +270,13 @@ export class Modules implements Disposable {
     }
   }
 
-  #aliasesFor(importer: string): Aliases {
-    const tsconfig = nearestTsconfig(importer);
-    if (tsconfig === undefined) {
-      return NO_ALIASES;
-    }
-    let aliases = this.#aliases.get(tsconfig);
-    if (aliases === undefined) {
-      aliases = aliasesOf(tsconfig);
-      this.#aliases.set(tsconfig, aliases);
-    }
-    return aliases;
-  }
-
-  /** A generated stub is an output, even where an application's page imports it. */
-  #operationOutput(file: string): boolean {
-    const matches = this.#isOutputDirectory;
-    if (matches === undefined || !file.endsWith('.ts')) return false;
-    const directory = path.dirname(file);
-    let inside = this.#insideOutput.get(directory);
-    if (inside === undefined) {
-      inside = containsDirectory(matches, directory);
-      this.#insideOutput.set(directory, inside);
-    }
-    if (!inside || !isGeneratedFile(file)) return false;
-    const text = readFileSync(file, 'utf8');
-    return text.startsWith(`${OPERATION_STUB_PROLOGUE}\n`, text.indexOf('\n') + 1);
-  }
-
   /**
    * What `specifier` names from `importer` on `side` (`identities`), of which `importer` gives its
    * directory alone: where its `tsconfig.json`, its package and the packages it imports are looked
    * for from.
    */
   #identitiesOf(specifier: string, importer: string, side: Side): readonly string[] {
-    const aliased = resolveAliasFiles(this.#aliasesFor(importer), specifier);
+    const aliased = resolveAliasFiles(this.#configs.aliases(nearestTsconfig(importer)), specifier);
     if (aliased.length > 0) {
       const mapped = aliased.flatMap((file) => [file, ...browserMapped(file, this.#manifests)]);
       return [specifier, ...new Set(mapped.map((file) => realFile(file)))];
@@ -281,10 +291,42 @@ export class Modules implements Disposable {
 
   /** The application's shared modules `file` imports as it runs, not as types alone. */
   #sharedImports(file: string, sourceFile: SourceFile): readonly string[] {
-    return dependenciesOf(sourceFile).flatMap((dependency) => {
+    return this.summaryOf(sourceFile).dependencies.flatMap((dependency) => {
       const target = dependency.typeOnly ? undefined : this.resolve(dependency.specifier, file);
       return target !== undefined && this.kindOf(target) === 'shared' ? [target] : [];
     });
+  }
+
+  /**
+   * The package `key` names, read once: at the `package.json` `find` finds, where it finds one, and
+   * which it found, or that it found none, among the choices a cached build checks again.
+   */
+  #installedOnce(
+    key: string,
+    find: () => { readonly manifest: string | undefined; readonly resolution: ModuleResolution },
+  ): InstalledPackage | undefined {
+    if (this.#installed.has(key)) {
+      return this.#installed.get(key);
+    }
+    const { manifest, resolution } = find();
+    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    const installed = manifest === undefined ? undefined : this.#readPackage(manifest);
+    this.#installed.set(key, installed);
+    return installed;
+  }
+
+  /** The package whose `package.json` is at `manifest`, its text kept among what the compile read. */
+  #readPackage(manifest: string): InstalledPackage {
+    let text: string | undefined;
+    try {
+      text = readFileSync(manifest, 'utf8');
+    } catch {
+      text = undefined;
+    }
+    const installed = installedPackage(manifest, text);
+    const linked = installed.linked === undefined ? undefined : this.nameOf(installed.linked);
+    this.#packageReads.set(manifest, { linked, text: text ?? '' });
+    return { ...installed, linked };
   }
 
   [Symbol.dispose](): void {
@@ -299,9 +341,96 @@ export class Modules implements Disposable {
     return this.#types.reads();
   }
 
+  /** Text observed only while checking whether a source outside the compiled modules consumes a hook. */
+  inspectedSources(): ReadonlyMap<string, string> {
+    return this.#inspected;
+  }
+
+  inspectSource(file: string, visit: (source: SourceFile) => void): void {
+    const parsed = this.#parsed.get(file);
+    const text = parsed?.text ?? this.#types.reads().get(file) ?? readFileSync(file, 'utf8');
+    if (text.startsWith(GENERATED)) return;
+    if (parsed !== undefined) {
+      visit(parsed.sourceFile);
+      return;
+    }
+    this.#inspected.set(file, text);
+    using entry = this.#api.createSourceFile(file, text);
+    visit(entry.sourceFile);
+  }
+
+  /**
+   * The package `name` installed where a file at `place` resolves it (`installedManifest`), read
+   * once a directory: its `package.json` kept among what the compile read (`packageReads`), which
+   * the build's id hashes — of no text where it may not be read —, and where it was found, or that
+   * none was, among the choices a cached build checks again. None where none is installed.
+   */
+  installedAt(name: string, place: string): InstalledPackage | undefined {
+    const directory = path.dirname(place);
+    return this.#installedOnce(`${directory}\0${name}`, () => {
+      const manifest = installedManifest(name, directory);
+      return { manifest, resolution: packageManifestResolution(place, name, manifest) };
+    });
+  }
+
+  /**
+   * The package `name` that the code of `owner`, a package installed, loads (`dependencyManifest`),
+   * read and recorded as `installedAt` reads one.
+   */
+  dependencyOf(name: string, owner: InstalledPackage): InstalledPackage | undefined {
+    const { manifest: from } = owner;
+    return this.#installedOnce(`${from}\0${name}`, () => {
+      const manifest = dependencyManifest(name, from);
+      return { manifest, resolution: packageDependencyResolution(from, name, manifest) };
+    });
+  }
+
+  /**
+   * A place in the compile's output, from which what it writes — a component's program and client
+   * part, what it renders by reference (`elements`), the copy of a custom hook, a guard, an
+   * envelope — loads the packages it imports: each of them from a directory below the output's, up
+   * through it, as the compile writes no `node_modules` there. None where no output is known.
+   */
+  outputPlace(): string | undefined {
+    return this.#outDir === undefined ? undefined : path.join(this.#outDir, OUTPUT_PLACE);
+  }
+
+  /** Each `package.json` the compile read a listed library's version of, by its path. */
+  packageReads(): ReadonlyMap<string, PackageRead> {
+    return this.#packageReads;
+  }
+
   /** Every file the compile has read, by its path, with its text. */
   sources(): ReadonlyMap<string, string> {
     return new Map([...this.#parsed].map(([file, parsed]) => [file, parsed.text]));
+  }
+
+  /** A bare React import must keep the package's runtime and types in the project's build. */
+  usesPackageReact(config: string, importer: string, hook?: string): boolean {
+    return (
+      this.#configs.allowsPackageReact(config) &&
+      usesReactPackage(importer, hook, this.#manifests, this.#resolutions)
+    );
+  }
+
+  /** Whether a source link could hide a hook consumer, recorded so a cached build can recheck it. */
+  projectedSources(srcDir: string, outDir: string, collect: (file: string) => void): boolean {
+    const resolution = hookLinksResolution(srcDir, outDir, collect);
+    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    return resolution.file !== null;
+  }
+
+  projectedConfig(file: string, properties = false): string | undefined {
+    return this.#configs.projectedConfig(file, this.#manifests, properties);
+  }
+
+  allowsHookHelper(config: string, specifier: string, file: string): boolean {
+    return this.#configs.allowsHookHelper(config, specifier, file);
+  }
+
+  /** Custom JSX runtimes may provide hooks or transformations that require the client graph. */
+  usesReactJsx(config: string): boolean {
+    return this.#configs.usesReactJsx(config);
   }
 
   /**
@@ -309,11 +438,7 @@ export class Modules implements Disposable {
    * module it resolved a specifier of, and each that one extends — by its path, with its text.
    */
   configurations(): ReadonlyMap<string, string> {
-    return new Map(
-      [...this.#aliases.values()].flatMap((aliases) =>
-        aliases.files.map(({ file, text }) => [file, text] as const),
-      ),
-    );
+    return this.#configs.reads();
   }
 
   /**
@@ -339,12 +464,21 @@ export class Modules implements Disposable {
       const lease = this.#stack.use(parseModule(this.#api, file, text, this.#types));
       parsed = { file, name: this.nameOf(file), sourceFile: lease.sourceFile, text };
       this.#parsed.set(file, parsed);
+      rememberSourceModules(parsed.sourceFile, this);
     }
     if (checked && !this.#checked.has(file)) {
       checkSyntax(this.#api, file, parsed.text, parsed.name);
       this.#checked.add(file);
     }
     return parsed;
+  }
+
+  /**
+   * What the parse `sourceFile`, which the caller holds, says of its module of its own syntax
+   * (`moduleSummary`): nothing is parsed, resolved or classified for it.
+   */
+  summaryOf(sourceFile: SourceFile): ModuleSummary {
+    return moduleSummary(sourceFile);
   }
 
   /** What `specifier`, imported by `importer`, is. */
@@ -384,7 +518,7 @@ export class Modules implements Disposable {
     let reason: string | undefined;
     for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
       const { name, sourceFile } = this.parse(next, false);
-      const own = unsettledIn(sourceFile);
+      const own = this.#ownUnsettledOf(next, sourceFile);
       if (own !== undefined) {
         reason = next === file ? `its code ${own}` : `\`${name}\`, which it imports, ${own}`;
         break;
@@ -401,9 +535,9 @@ export class Modules implements Disposable {
   }
 
   /**
-   * The application's file `specifier` names from `importer` — a path, or an alias of its
-   * `tsconfig.json` — as TypeScript resolves it. A generated operation stub is recorded as a
-   * resolution choice and skipped as an application's input.
+   * The application's file `specifier` loads from `importer` — a path, or an alias of its
+   * `tsconfig.json` — as TypeScript resolves it, past a declaration; none for a package's. A
+   * generated operation stub is recorded as a resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
     const key = `${importer}\0${specifier}`;
@@ -411,12 +545,28 @@ export class Modules implements Disposable {
     if (cached !== undefined) {
       return cached ?? undefined;
     }
-    const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
-    const resolution = { importer, specifier, file: file ?? null };
-    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    const file = moduleFile(specifier, importer, () =>
+      this.#configs.aliases(nearestTsconfig(importer)),
+    );
     const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
     this.#resolved.set(key, input ?? null);
+    const resolution = { importer, specifier, file: file ?? null };
+    this.#resolutions.set(JSON.stringify(resolution), resolution);
     return input;
+  }
+
+  /**
+   * The application's file the types of `specifier` are read of from `importer`: what it loads
+   * (`resolve`), or a declaration its alias names ahead of it.
+   */
+  resolveTypes(specifier: string, importer: string): string | undefined {
+    const aliases = this.#configs.aliases(nearestTsconfig(importer));
+    if (isPathSpecifier(specifier) || !aliasesTypes(aliases, specifier)) {
+      return this.resolve(specifier, importer);
+    }
+    const resolution = typesResolution(specifier, importer, aliases);
+    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    return resolution.file ?? undefined;
   }
 
   /**
@@ -459,7 +609,7 @@ export class Modules implements Disposable {
     let kind: ModuleKind;
     try {
       const { sourceFile } = this.parse(file, false);
-      const directive = directiveOf(sourceFile);
+      const { directive } = this.summaryOf(sourceFile);
       if (directive === undefined) {
         kind = this.#dependedKind(file, sourceFile);
         this.#derived.add(file);
@@ -512,136 +662,4 @@ function dependedAs(kind: ModuleKind): DependedKind {
       return 'package';
     }
   }
-}
-
-function realFile(file: string): string {
-  try {
-    return realpathSync(file);
-  } catch {
-    return file;
-  }
-}
-
-/** The directive a module opens with, `'use server'` or `'use client'`, if it does. */
-function directiveOf(sourceFile: SourceFile): keyof typeof DIRECTED | undefined {
-  for (const statement of sourceFile.statements) {
-    if (!isExpressionStatement(statement) || !isStringLiteral(statement.expression)) {
-      return undefined;
-    }
-    const { text } = statement.expression;
-    if (Object.hasOwn(DIRECTED, text)) {
-      return text as keyof typeof DIRECTED;
-    }
-  }
-  return undefined;
-}
-
-/**
- * What an import declaration brings: a module, and whether types alone — only a declaration of
- * `import type` brings types alone. With `verbatimModuleSyntax`, `import { type T } from './x'` is
- * written `import {} from './x'` and the module runs, so inline `type` specifiers do not make one.
- */
-function importDependency(statement: ImportDeclaration): Dependency | undefined {
-  if (!isStringLiteral(statement.moduleSpecifier)) {
-    return undefined;
-  }
-  const typeOnly = statement.importClause?.phaseModifier === SyntaxKind.TypeKeyword;
-  return { specifier: statement.moduleSpecifier.text, typeOnly };
-}
-
-/**
- * What an export of another module's brings: a module, and whether types alone — only a declaration
- * of `export type` does, as of an import (`importDependency`).
- */
-function exportDependency(statement: ExportDeclaration): Dependency | undefined {
-  const { moduleSpecifier } = statement;
-  if (moduleSpecifier === undefined || !isStringLiteral(moduleSpecifier)) {
-    return undefined;
-  }
-  return { specifier: moduleSpecifier.text, typeOnly: statement.isTypeOnly };
-}
-
-/** Each module a module imports or exports from, and whether it brings types alone. */
-function dependenciesOf(sourceFile: SourceFile): readonly Dependency[] {
-  return [...declaredDependencies(sourceFile), ...runtimeLoads(sourceFile)];
-}
-
-/** What a module imports in its declarations: `import`, `export … from`, `import x = require()`. */
-function declaredDependencies(sourceFile: SourceFile): readonly Dependency[] {
-  return sourceFile.statements.flatMap((statement): readonly Dependency[] => {
-    let dependency: Dependency | undefined;
-    if (isImportDeclaration(statement)) {
-      dependency = importDependency(statement);
-    } else if (isExportDeclaration(statement)) {
-      dependency = exportDependency(statement);
-    } else if (
-      isImportEqualsDeclaration(statement) &&
-      isExternalModuleReference(statement.moduleReference) &&
-      isStringLiteral(statement.moduleReference.expression)
-    ) {
-      dependency = {
-        specifier: statement.moduleReference.expression.text,
-        typeOnly: statement.isTypeOnly,
-      };
-    }
-    return dependency === undefined ? [] : [dependency];
-  });
-}
-
-/** Whether `node` loads a module as it runs: `import(…)`, or CommonJS's `require(…)`. */
-function isRuntimeLoad(node: Node): node is CallExpression {
-  return (
-    isCallExpression(node) &&
-    (node.expression.kind === SyntaxKind.ImportKeyword ||
-      (isIdentifier(node.expression) && node.expression.text === 'require'))
-  );
-}
-
-/**
- * What a module loads as it runs, where the specifier is written as a literal (`literalSpecifier`):
- * `import('./x')`, `require('./x')`, past the parentheses and assertions around it. The compile reads
- * it as it reads an import, so that what it loads is in the build's id too. One the code computes is
- * none the compile can name.
- */
-function runtimeLoads(sourceFile: SourceFile): readonly Dependency[] {
-  const loads: Dependency[] = [];
-  const visit = (node: Node): void => {
-    if (isRuntimeLoad(node)) {
-      const specifier = literalSpecifier(node.arguments[0]);
-      if (specifier !== undefined) {
-        loads.push({ specifier, typeOnly: false });
-      }
-    }
-    node.forEachChild(visit);
-  };
-  sourceFile.forEachChild(visit);
-  return loads;
-}
-
-/**
- * Whether a module holds what makes it no module that runs anywhere alike: JSX, which compiles to an
- * import of React's runtime; an import made at run time; CommonJS's `require`; or what makes code of
- * text, `eval` and `Function` (`readsCodeGlobal`) — which, called by a dynamic site's code of what a
- * view sends, would run it on the authority.
- */
-function holdsRunTime(sourceFile: SourceFile): boolean {
-  let holds = false;
-  const visit = (node: Node): void => {
-    if (holds || isErased(node)) {
-      return;
-    }
-    if (
-      isJsxElement(node) ||
-      isJsxSelfClosingElement(node) ||
-      isJsxFragment(node) ||
-      isRuntimeLoad(node) ||
-      readsCodeGlobal(node)
-    ) {
-      holds = true;
-      return;
-    }
-    node.forEachChild(visit);
-  };
-  sourceFile.forEachChild(visit);
-  return holds;
 }

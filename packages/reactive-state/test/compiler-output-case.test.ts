@@ -40,15 +40,9 @@ function keepsCase(): boolean {
 
 const KEEPS_CASE = keepsCase();
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
-});
-`;
-
 /** A component with state, which no module of the rows imports. */
 const BOARD = [
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   'export default function Board() {',
   '  const [count, setCount] = useReactiveState(0);',
   '  return <button type="button" onClick={() => setCount(count + 1)}>{count}</button>;',
@@ -67,7 +61,7 @@ const ACTIONS = [
 
 /** A module of custom hooks, of one hook. */
 const HOOKS = [
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   'export function useCounter() {',
   '  const [count, setCount] = useReactiveState(0);',
   '  return { count, up: () => { setCount(count + 1); } };',
@@ -78,7 +72,7 @@ const HOOKS = [
 /** A component that submits the `'use server'` module `specifier` names. */
 function submitting(specifier: string): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     `import { save } from '${specifier}';`,
     'export default function Board() {',
     '  const [count] = useReactiveState(0);',
@@ -115,7 +109,7 @@ function compiled(files: Readonly<Record<string, string>>, session?: string): Co
     JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
   );
   const source = path.join(root, 'src');
-  const sources = Object.entries({ 'db.ts': DATABASE, ...files });
+  const sources = Object.entries(files);
   for (const [name, content] of sources) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
     writeFileSync(path.join(source, name), content);
@@ -241,15 +235,18 @@ describe('what the compile writes, where the file system keeps no case', () => {
       expect(written).toContain('elements.ts');
     });
 
-    it('a module of hooks whose extension is not the elements’', () => {
-      const { refusals, written } = compiled({
+    // This tree refuses, as it did before this file's rule, two outputs of code that an import names
+    // alike but for the extension (`stemOf`), where the public tree writes both: it is no refusal
+    // of the case rule, and the case rule does not add one.
+    it('a module of hooks whose extension is not the elements’ is refused as it was, for the import', () => {
+      const { refusals } = compiled({
         'components/Board.reactive.tsx': COUNTING,
         'Elements.tsx': HOOKS,
       });
 
-      expect(refusals).toStrictEqual([]);
-      expect(written).toContain('Elements.tsx');
-      expect(written).toContain('elements.ts');
+      expect(refusals).toStrictEqual([
+        "elements.ts:1:1: Two of what the compile writes are `Elements.tsx` and `elements.ts`, which an import names alike: rename the module of the application's that takes the name.",
+      ]);
     });
 
     it('two components of one name in directories of their own', () => {
@@ -280,6 +277,24 @@ describe('what the compile writes, where the file system keeps no case', () => {
       expect(refusals).toStrictEqual([]);
       expect(written).toContain('Authority.authority.mts');
       expect(written).toContain('authority.mts');
+    });
+
+    it('keeps the full client component when a hook module already takes the extracted view’s import', () => {
+      const { refusals, written } = compiled({
+        'components/Board.reactive.tsx': [
+          "import { useCounter } from '@/components/Board.VIEW';",
+          'export default function Board() {',
+          '  const { count, up } = useCounter();',
+          '  return <section><h2>Count</h2><button onClick={up}>{count}</button></section>;',
+          '}',
+        ].join('\n'),
+        'components/Board.VIEW.ts': HOOKS,
+      });
+
+      expect(refusals).toStrictEqual([]);
+      expect(written).toContain('components/Board.VIEW.ts');
+      expect(written).toContain('components/Board.client.tsx');
+      expect(written).not.toContain('components/Board.view.tsx');
     });
   });
 });

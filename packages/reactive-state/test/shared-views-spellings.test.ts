@@ -1,5 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Engine } from '../src/authority/index.ts';
@@ -10,16 +13,27 @@ import {
   type MiddlewareProgram,
   type RouteRegistration,
 } from '../src/routing.ts';
-import { currentUser, database, forbidden, table, text } from '../src/server/index.ts';
+import { currentUser, forbidden } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
 import { nextPageParam } from './support/next-page.ts';
+import { ownD1 } from './support/own-d1.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
-/** A route's authorization survives path spellings whose document needs its own render. */
+/**
+ * A route's authorization survives path spellings whose document needs its own render. Of a board
+ * whose mode is a row of Drizzle's in a D1 of its own, which the authority follows.
+ */
 const BUILD = 'b_spellings';
 const ROUTE = '/boards/[projectId]';
 const PATHS = ['/boards/p1', '/boards/p%31', '/boards/p1/'] as const;
 type Mode = 'fault' | 'guard-refused' | 'private' | 'responded' | 'root-refused' | 'shown';
 
-/** A board whose root or guard decides its stored mode, and whose site records artifact requests. */
+const boards = sqliteTable('boards', { id: text().primaryKey(), mode: text().notNull() });
+
+/**
+ * A board whose root or guard decides its stored mode, and whose site records artifact requests:
+ * over a D1 of its own, made anew, whose log the authority read once.
+ */
 async function open(
   mode: Mode = 'shown',
   options: {
@@ -37,16 +51,19 @@ async function open(
   readonly engine: Engine;
   readonly setMode: (mode: Mode) => Promise<void>;
 }> {
-  const db = database(
-    { boards: table({ mode: text({ maxLength: 32 }) }) },
-    { seed: { boards: { p1: { mode } } } },
-  );
+  const follow = followDrizzle({ boards }, { store: 'boards' });
+  const binding = await ownD1(follow, [boards], [`INSERT INTO boards VALUES ('p1', '${mode}')`]);
+  const orm = drizzle(follow.client(binding) as never, { schema: { boards } });
+  const boardOf = async (id: string): Promise<{ readonly mode: string } | undefined> => {
+    const [board] = await orm.select().from(boards).where(eq(boards.id, id));
+    return board;
+  };
   const root: ComponentProgram = {
     buildId: BUILD,
     component: 'components/board',
     evaluate: async (props, $) => {
       if (options.root !== undefined) await options.root();
-      const board = await db.boards.get(String(props['projectId']));
+      const board = await boardOf(String(props['projectId']));
       if (board?.mode === 'root-refused') forbidden();
       if (board?.mode === 'fault') throw new Error('The board failed.');
       if (board?.mode === 'private') await currentUser();
@@ -60,7 +77,7 @@ async function open(
     buildId: BUILD,
     guard: async ({ params }) => {
       if (options.guard !== undefined) await options.guard();
-      const board = await db.boards.get(params['projectId'] ?? '');
+      const board = await boardOf(params['projectId'] ?? '');
       if (board?.mode === 'guard-refused') forbidden();
       return board?.mode === 'responded'
         ? {
@@ -90,15 +107,17 @@ async function open(
   };
   const engine = new Engine({
     buildId: BUILD,
-    database: db,
+    database: followedDb(follow),
+    externalPollMs: IDLE_POLL_MS,
     gateWaitMs: options.gateWaitMs ?? 1000,
     middleware: { boards: guard },
     operations: {
       'actions/boards': {
         async setMode(value: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.boards.update('p1', { mode: String(value) });
-          });
+          await orm
+            .update(boards)
+            .set({ mode: String(value) })
+            .where(eq(boards.id, 'p1'));
         },
       },
     },
@@ -124,6 +143,7 @@ async function open(
     },
     { basePath: '', skipTrailingSlashRedirect: true, trailingSlash: false },
   );
+  await engine.poke();
   const { sessionId } = await engine.login('alice');
   let changes = 0;
   return {

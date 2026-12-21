@@ -6,8 +6,7 @@
     "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
     "paths": {
-      "framework/*": ["./src/framework/*.ts"],
-      "@/*": ["./test/support/app/*"]
+      "@/*": ["./test/support/todo-app/*"]
     }
   },
   "include": ["src/**/*", "test/**/*", "vitest.config.mts", "vitest.workers.config.mts"],

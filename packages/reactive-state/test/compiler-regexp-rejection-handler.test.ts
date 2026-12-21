@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+
+import type { RouteRegistration } from '../src/routing.ts';
+import { application, node } from './fixtures/application.ts';
+import { compilerApplications } from './support/compiler-applications.ts';
+
+interface Case {
+  readonly name: string;
+  readonly body: string;
+  readonly changed: boolean;
+  readonly private?: boolean;
+}
+
+const CASES: readonly Case[] = [
+  {
+    name: 'reject-sync-catch',
+    body: 'function p(){return Promise.reject(0)};const C=await p().catch(()=>/x/.constructor);return C.$1;',
+    changed: true,
+  },
+  {
+    name: 'reject-async-catch',
+    body: 'async function p(){throw 0};const C=await p().catch(()=>/x/.constructor);return C.$1;',
+    changed: true,
+  },
+  {
+    name: 'reject-sync-then',
+    body: 'function p(){return Promise.reject(0)};const C=await p().then(undefined,()=>/x/.constructor);return C.$1;',
+    changed: true,
+  },
+  {
+    name: 'reject-async-then',
+    body: 'async function p(){throw 0};const C=await p().then(undefined,()=>/x/.constructor);return C.$1;',
+    changed: true,
+  },
+  {
+    name: 'reject-sync-noarg',
+    body: 'function p(){return Promise.reject()};const C=await p().catch(()=>/x/.constructor);return C.$1;',
+    changed: true,
+  },
+  {
+    name: 'reject-async-reason',
+    body: 'async function p(){throw /x/.constructor};const C=await p().catch(v=>v);return C.$1;',
+    changed: true,
+  },
+];
+
+describe('regexp capture in source-known promise rejections', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each(CASES)('$name', async (row) => {
+    const helper = `export async function currentCapture(){${row.body}}`;
+    const app = await application({
+      'capture.ts': helper,
+      'components/capture.reactive.tsx':
+        "import { currentCapture } from '@/capture'; export default async function Capture(){const value=await currentCapture();return <span>{value}</span>;}",
+      'app/boards/layout.tsx':
+        "import type {ReactNode} from 'react';import {cookies} from 'next/headers';import Capture from '@/components/capture.reactive';export default async function Layout({children}:{children:ReactNode}){const viewer=(await cookies()).get('viewer')?.value??'';return <section data-viewer={viewer}><Capture />{children}</section>}",
+      'app/api/fixture/shared-child-counts/route.ts':
+        'export function GET():Response{return new Response(null,{status:404})}',
+    });
+    apps.push(app);
+    const native = node(
+      [
+        `const source=${JSON.stringify(helper)};`,
+        "const {currentCapture}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));",
+        "/(secret-.)/.exec('secret-a'); const before=await currentCapture();",
+        "/(secret-.)/.exec('secret-b'); const after=await currentCapture();",
+        'console.log(JSON.stringify({before,after}));',
+      ].join('\n'),
+      app.root,
+    );
+
+    expect({ error: native.error, status: native.status }).toStrictEqual({
+      error: undefined,
+      status: 0,
+    });
+
+    const observed = JSON.parse(native.stdout.trim()) as { before: string; after: string };
+
+    expect(observed.before !== observed.after).toBe(row.changed);
+
+    const result = compile(app);
+
+    expect(result.refusals).toStrictEqual([]);
+
+    const board = result.manifest?.routes.find(
+      (route): route is RouteRegistration =>
+        route.route === '/boards/[projectId]' && 'root' in route,
+    );
+    const child = result.manifest?.components['components/capture'];
+
+    expect(board?.shared).toBe(false);
+    expect(child?.shareable).toBe(!(row.private ?? row.changed));
+  });
+});

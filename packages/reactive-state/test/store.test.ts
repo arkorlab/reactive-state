@@ -763,21 +763,24 @@ describe('the refresher', () => {
   });
 });
 
+/** What a follower said of a stream that ended: why, the authority's code, and its revision then. */
+type Ended = readonly [string | undefined, string | undefined, number | undefined];
+
 /** A follower of the stream `url` names, and what it reported. */
 function following(url: () => string): {
   readonly follower: Follower;
   readonly frames: number[];
-  readonly revoked: (readonly [string | undefined, string | undefined])[];
+  readonly revoked: Ended[];
 } {
   vi.stubGlobal('EventSource', FakeEventSource);
   const frames: number[] = [];
-  const revoked: (readonly [string | undefined, string | undefined])[] = [];
+  const revoked: Ended[] = [];
   const follower = new Follower({
     onFrame: (revision) => {
       frames.push(revision);
     },
-    onRevoked: (message, code) => {
-      revoked.push([message, code]);
+    onRevoked: (message, code, revision) => {
+      revoked.push([message, code, revision]);
     },
     retryDelay: 100,
     url,
@@ -815,9 +818,20 @@ describe('the follower', () => {
     source?.emit('revoked', { code: 'UNAUTHENTICATED', error: 'The session ended.' });
     source?.emit('frame', { frame: { revision: 9 } });
 
-    expect(revoked).toStrictEqual([['The session ended.', 'UNAUTHENTICATED']]);
+    expect(revoked).toStrictEqual([['The session ended.', 'UNAUTHENTICATED', undefined]]);
     expect(frames).toStrictEqual([]);
     expect(source?.closed).toBe(true);
+  });
+
+  it.each([
+    ['the revision the authority refused it at', 7, 7],
+    ['nothing of one that is no revision', 'seven', undefined],
+  ] as const)('says, as a stream ends, %s', (_what, revision, said) => {
+    const { revoked } = following(() => 'http://localhost/events?subscription=a');
+
+    opened[0]?.emit('revoked', { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision });
+
+    expect(revoked).toStrictEqual([['Sign in first.', 'UNAUTHENTICATED', said]]);
   });
 
   it('opens a failed stream again with the newest subscription, waiting longer each time', () => {

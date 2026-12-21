@@ -3,11 +3,17 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { signView } from '../../src/authority/view-tokens.ts';
 import { GENERATION_HEADER } from '../../src/routing.ts';
-import { BUILD } from '../support/program.ts';
-import { authority, type AuthorityStub, COUNTER, inObject, valueOf } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import {
+  type AuthorityStub,
+  COUNTER,
+  inObject,
+  opened as openedObject,
+  valueOf,
+} from './helpers.ts';
 
 /** The real bound object's site answers generation requests without external network access. */
-function stubSite(stub: ReturnType<typeof authority>): void {
+function stubSite(stub: AuthorityStub): void {
   vi.stubGlobal(
     'fetch',
     vi.fn<typeof fetch>(async (input, init) => {
@@ -34,7 +40,7 @@ function stubSite(stub: ReturnType<typeof authority>): void {
 }
 
 /** A real signed route token, without opening a shared stream or a page's session stream. */
-async function tokenOf(stub: ReturnType<typeof authority>): Promise<string> {
+async function tokenOf(stub: AuthorityStub): Promise<string> {
   stubSite(stub);
   await stub.stats();
   return inObject(stub, (_instance, state) => {
@@ -58,7 +64,7 @@ function totals(stats: { readonly streams: number; readonly sharedStreams: numbe
 
 describe('cloudflare authority stream totals', () => {
   it('counts a shared stream opened through the actual binding in the total', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const token = await tokenOf(stub);
     const reader = valueOf(await stub.sharedEvents(token)).getReader();
     onTestFinished(async () => {
@@ -70,7 +76,7 @@ describe('cloudflare authority stream totals', () => {
   });
 
   it('counts each follower of one shared view and releases each cancellation', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const token = await tokenOf(stub);
     const observed = await inObject(stub, async (instance) => {
       const first = valueOf(await instance.sharedEvents(token)).getReader();
@@ -95,7 +101,7 @@ describe('cloudflare authority stream totals', () => {
   });
 
   it('adds a shared stream to a session stream without counting either twice', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const token = await tokenOf(stub);
     const observed = await inObject(stub, async (instance) => {
       const session = valueOf(await instance.login('alice')).sessionId;
@@ -124,7 +130,7 @@ describe('cloudflare authority stream totals', () => {
   });
 
   it('keeps a session-only stream counted before and after its reader cancels', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const observed = await inObject(stub, async (instance) => {
       const session = valueOf(await instance.login('alice')).sessionId;
       const rendered = valueOf(await instance.render(session, COUNTER));
@@ -147,7 +153,7 @@ describe('cloudflare authority stream totals', () => {
   });
 
   it('does not count an authenticated HEAD as an open stream', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const token = await tokenOf(stub);
     const reader = valueOf(await stub.sharedEvents(token, true)).getReader();
 
@@ -159,7 +165,7 @@ describe('cloudflare authority stream totals', () => {
   });
 
   it('leaves both totals empty when a shared token is rejected', async () => {
-    const stub = authority();
+    const stub = await openedObject();
     const token = await tokenOf(stub);
 
     await expect(stub.sharedEvents(`${token}x`)).resolves.toMatchObject({ ok: false, status: 403 });

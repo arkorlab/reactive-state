@@ -6,9 +6,11 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
 import {
-  application,
   type Application,
+  application,
   compiledApp,
   output,
   removed,
@@ -60,6 +62,7 @@ describe('the stubs of the application’s server operations', () => {
     }
   });
 
+  /** A copy of the application, its files changed by `files`, compiled. */
   async function compiledWith(
     files: Readonly<Record<string, string>> = {},
   ): Promise<{ app: Application; compiled: Compiled }> {
@@ -68,8 +71,20 @@ describe('the stubs of the application’s server operations', () => {
     return { app, compiled: compiledApp(app, api) };
   }
 
+  let unmodified: ReturnType<typeof compiledWith> | undefined;
+
+  async function originalStubs(): ReturnType<typeof compiledWith> {
+    unmodified ??= compiledWith();
+    try {
+      return await unmodified;
+    } catch (error) {
+      unmodified = undefined;
+      throw error;
+    }
+  }
+
   it('types each stub as the operation it runs, through an import of the module’s types alone', async () => {
-    const { app, compiled } = await compiledWith();
+    const { app, compiled } = await originalStubs();
 
     expect(compiled.refusals).toStrictEqual([]);
     expect(
@@ -94,7 +109,7 @@ describe('the stubs of the application’s server operations', () => {
   });
 
   it('writes a Client Component whose forms bind a stub as their action, which the type check accepts', async () => {
-    const { app, compiled } = await compiledWith();
+    const { app, compiled } = await originalStubs();
     writeOutputs(compiled.outputs, app.out);
 
     expect(output(compiled, app, 'components/publication-settings.client.tsx')).toContain(
@@ -143,14 +158,16 @@ describe('the stubs of the application’s server operations', () => {
     const renaming = file(
       "'use server';",
       '',
-      "import { db } from '@/db';",
+      "import { eq } from 'drizzle-orm';",
+      "import { orm } from '@/db';",
+      "import { projects } from '@/schema';",
       '',
       'export async function source(projectId: string): Promise<void> {',
-      "  await db.projects.update(projectId, { title: 'source' });",
+      "  await orm.update(projects).set({ title: 'source' }).where(eq(projects.id, projectId));",
       '}',
       '',
       'export default async function rename(projectId: string, title: string): Promise<number> {',
-      '  await db.projects.update(projectId, { title });',
+      '  await orm.update(projects).set({ title }).where(eq(projects.id, projectId));',
       '  return title.length;',
       '}',
     );

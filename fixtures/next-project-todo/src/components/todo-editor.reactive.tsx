@@ -1,7 +1,9 @@
-import { useReactiveState } from 'framework/react';
+import { and, eq } from 'drizzle-orm';
+import { useReactiveState } from '@arkorlab/reactive-state';
 import { requireUser } from '@/auth';
 import { db } from '@/db';
 import { assertCanEditTodo } from '@/permissions';
+import { todos } from '@/schema';
 import { TextInput, Checkbox } from '@/ui';
 import { useEstimate } from '@/hooks/use-estimate';
 import TodoCommands from '@/components/todo-commands.reactive';
@@ -12,13 +14,14 @@ export default async function TodoEditor({ projectId, id }: {
   const user = await requireUser();
   await assertCanEditTodo(user, projectId, id);
 
-  const ref = db.todos.ref(id);
-  const [title, setTitle] = useReactiveState(ref.title);
-  const [completed, setCompleted] = useReactiveState(ref.completed);
+  // The row is this project's alone: a to-do moved out of it is no row of the condition.
+  const todo = db.todos.where(and(eq(todos.id, id), eq(todos.projectId, projectId)));
+  const [title, setTitle] = useReactiveState(todo.title);
+  const [completed, setCompleted] = useReactiveState(todo.completed);
   const [step, setStep] = useReactiveState(1);
   const [expanded, setExpanded] = useReactiveState(false);
   const [draft, setDraft] = useReactiveState('');
-  const [estimate, increase] = useEstimate(ref.estimate, step);
+  const [estimate, increase] = useEstimate(todo.estimate, step);
 
   const status = completed ? '完了' : '未完了';
 

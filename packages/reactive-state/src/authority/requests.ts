@@ -1,6 +1,8 @@
+import { isAssertedUser } from '../asserted.ts';
 import {
   type FieldOperation,
   type Json,
+  type KeptFence,
   type OperationArgument,
   type OperationCall,
   PREPARED_LIMIT,
@@ -117,18 +119,86 @@ function normalizedNumber(value: number): number {
   return value + 0;
 }
 
-/** The root a page renders: `{ component, props, build }`, its props copied as JSON carries them. */
+/** Whether a render is asked to defer parts (`RootRequest['defer']`): `true`, or not at all. */
+export function deferOf(value: unknown, code: string): true | undefined {
+  if (value !== undefined && value !== true) {
+    throw invalid(code, 'A render is asked to defer parts with `defer: true`, or not at all.');
+  }
+  return value;
+}
+
+/** The longest fence a kept render presents (`KeptFence`): a random id is 36 characters. */
+const MOST_FENCE = 256;
+
+/**
+ * Whether a render may be answered of the user's view the authority keeps (`RootRequest.kept`):
+ * `true`, of no fence, or `{ fence }`, of a fence of text of 1 to `MOST_FENCE` characters and
+ * nothing else; refused (400) otherwise.
+ */
+function keptOf(value: unknown): RootRequest['kept'] {
+  const kept = value === undefined || value === true ? value : fenceOf(value);
+  return kept;
+}
+
+/** The fence `value` presents (`KeptFence`): of a `fence` of text alone; refused (400) otherwise. */
+function fenceOf(value: unknown): KeptFence {
+  const fence = isObject(value) && Object.keys(value).length === 1 ? value['fence'] : undefined;
+  if (typeof fence !== 'string' || fence === '' || fence.length > MOST_FENCE) {
+    throw invalid(
+      'INVALID_ROOT',
+      'A render is answered of what the authority keeps with `kept: true` or `kept: { fence }`, or not at all.',
+    );
+  }
+  return { fence };
+}
+
+/**
+ * Whose kept views an `expireKept` marks dirty (`AuthorityEngine.expireKept`): the user of the
+ * session it names, resolved as any call's, or a user the application's server names.
+ */
+export type ExpiredReader = { readonly session: unknown } | { readonly user: string };
+
+/**
+ * The reader of an `expireKept`: `{ session }`, of any session — one that names none expires
+ * nothing — or `{ user }`, a user as an asserted session names one; refused (400) otherwise.
+ */
+export function expiredReaderOf(request: unknown): ExpiredReader {
+  const reader = isObject(request) ? request : {};
+  const named = Object.keys(reader);
+  if (named.length === 1 && Object.hasOwn(reader, 'session')) {
+    return { session: reader['session'] };
+  }
+  const { user } = reader;
+  if (named.length === 1 && isAssertedUser(user)) {
+    return { user };
+  }
+  throw invalid('INVALID_READER', 'Name the reader by its `session`, or by its `user`.');
+}
+
+/**
+ * The root a page renders: `{ component, props, build }`, its props copied as JSON carries them,
+ * whether it may defer parts, and whether it may be answered of what the authority keeps.
+ */
 export function rootOf(request: unknown): RootRequest {
-  const { build, component, props } = (isObject(request) ? request : {}) as Partial<
-    Record<keyof RootRequest, unknown>
-  >;
+  const { build, component, defer, kept, projection, props } = (
+    isObject(request) ? request : {}
+  ) as Partial<Record<keyof RootRequest, unknown>>;
   if (typeof component !== 'string' || typeof build !== 'string' || !isRootProps(props)) {
     throw invalid('INVALID_ROOT', 'Name the component, its props as a JSON object, and the build.');
   }
   if (!fitsJson({ build, component, props }, MAX_CARRIED_BYTES)) {
     throw refusal(HTTP_PAYLOAD_TOO_LARGE, 'TOO_LARGE', 'The request is too large.');
   }
-  return { build, component, props: carried(props) as RootRequest['props'] };
+  const deferring = deferOf(defer, 'INVALID_ROOT');
+  const keeping = keptOf(kept);
+  return {
+    build,
+    component,
+    props: carried(props) as RootRequest['props'],
+    ...(typeof projection === 'string' && { projection }),
+    ...(deferring !== undefined && { defer: deferring }),
+    ...(keeping !== undefined && { kept: keeping }),
+  };
 }
 
 /** A view's inputs for one site: a JSON object. */
@@ -176,7 +246,7 @@ function isView(value: unknown): value is View {
  * inputs of each site the page shows, by part and site, as JSON objects within the view's limits.
  */
 export function viewRequestOf(request: unknown): ViewRequest {
-  const { subscription, view } = (isObject(request) ? request : {}) as Partial<
+  const { projection, subscription, view } = (isObject(request) ? request : {}) as Partial<
     Record<keyof ViewRequest, unknown>
   >;
   if (
@@ -189,7 +259,11 @@ export function viewRequestOf(request: unknown): ViewRequest {
       `Name the frame's subscription, and the view: at most ${String(VIEW_LIMITS.parts)} parts of at most ${String(VIEW_LIMITS.sites)} sites each, the inputs of each a JSON object, in ${String(VIEW_LIMITS.bytes)} bytes of JSON.`,
     );
   }
-  return { subscription, view: carried(view) as View };
+  return {
+    subscription,
+    view: carried(view) as View,
+    ...(typeof projection === 'string' && { projection }),
+  };
 }
 
 /** One write to a field: its binding, its id, its registered update, and its value or captures. */

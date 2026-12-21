@@ -1,0 +1,40 @@
+{
+  "name": "@arkorlab/fixture-next-project-todo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Project Todo, the input of reactive-state's generalization: `.reactive.tsx` components that compose each other, read the database in render — lists, counts, a record that may be gone — write through `'use server'` operations and fields, and share one field's prediction between a list's row and the detail, with no provider, Server Function or route written by hand. Its tables are a Drizzle schema of SQLite, D1's (`src/schema.ts`): the components read them with Drizzle, the operations write them, and the authority follows their change log. Locally a SQLite file stands in for D1.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app",
+    "compile:check": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app --check",
+    "db:generate": "drizzle-kit generate",
+    "typecheck": "pnpm typegen && tsc --noEmit",
+    "typegen": "NEXT_TELEMETRY_DISABLED=1 next typegen"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "@radix-ui/react-slot": "catalog:",
+    "class-variance-authority": "catalog:",
+    "client-only": "catalog:",
+    "clsx": "catalog:",
+    "cn": "catalog:",
+    "drizzle-orm": "catalog:",
+    "lucide-react": "catalog:",
+    "next": "catalog:",
+    "radix-ui": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "tailwind-merge": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.10"
+  }
+}

@@ -24,12 +24,12 @@ import {
 } from 'typescript/ast';
 
 import type { Component, TopLevel } from './analyze.ts';
+import type { Collected } from './collected-reads.ts';
 import type { Fail } from './errors.ts';
 import { type ImportBinding, INTRINSIC } from './imports.ts';
 import type { ModuleKind, Modules } from './modules.ts';
 import { checkRunTimeImport, checkServerNode } from './prefix.ts';
 import { type Space, type Visitor, withinFunction } from './scope.ts';
-import { isWrittenAt } from './shared-import-writes.ts';
 import type { ReactiveElement, Slot } from './slots.ts';
 import { functionOf } from './statements.ts';
 
@@ -40,32 +40,7 @@ import { functionOf } from './statements.ts';
  * runs; the authority renders what the browser imports by reference, and runs nothing of it.
  */
 
-/** What one side reads of the component's top-level names. */
-export interface Reads {
-  /** Each name read at run time, at every place it is read, in order. */
-  readonly values: ReadonlyMap<string, readonly Identifier[]>;
-  /** Each name a type of the side's names. */
-  readonly types: ReadonlySet<string>;
-}
-
-/** Reads, as a walk collects them. */
-export class Collected implements Reads {
-  readonly values = new Map<string, Identifier[]>();
-  readonly types = new Set<string>();
-
-  add(identifier: Identifier, space: Space): void {
-    if (space === 'type') {
-      this.types.add(identifier.text);
-      return;
-    }
-    const at = this.values.get(identifier.text);
-    if (at === undefined) {
-      this.values.set(identifier.text, [identifier]);
-    } else {
-      at.push(identifier);
-    }
-  }
-}
+export { Collected, type Reads } from './collected-reads.ts';
 
 /** An export the authority renders, or binds, by reference: its module and its name. */
 export interface Ref {
@@ -153,7 +128,7 @@ function authorityRead(
   at: { readonly space: Space; readonly rsc: boolean },
 ): void {
   const entry = entryOf(state, identifier);
-  if (at.space === 'type') {
+  if (at.space === 'type' || entry.kind === 'file') {
     state.authority.add(identifier, at.space);
     return;
   }
@@ -239,13 +214,13 @@ function authorityImport(
     }
     case 'hooks': {
       state.fail(
-        `\`${identifier.text}\` is a custom hook's module's, which the browser runs: a custom hook is called with the states, after the server part.`,
+        `\`${identifier.text}\` is a custom hook's module's, which the browser runs: a custom hook is called with the states, after the server part. Move helpers used by the authority to a separate module and import them directly.`,
         identifier,
       );
       break;
     }
     case 'shared': {
-      if (isWrittenAt(identifier)) {
+      if (state.modules.readings.shared.isWrittenAt(identifier)) {
         state.fail(
           `\`${identifier.text}\` is \`${module.specifier}\`'s, a shared module of the application's, and the authority runs this code in its own copy of the module, which every session shares: a write here stays for the next render of any. Copy it deeply — \`const mine = structuredClone(${identifier.text})\` — and write the copy, or keep the value in a state.`,
           identifier,
@@ -407,7 +382,7 @@ function browserRead(state: SideState, identifier: Identifier, space: Space): vo
       identifier,
     );
   }
-  if (space === 'type') {
+  if (space === 'type' || entry.kind === 'file') {
     if (entry.kind === 'server') {
       state.fail(
         `\`${identifier.text}\` is declared in the server part, which the authority runs; the browser's code cannot name it.`,

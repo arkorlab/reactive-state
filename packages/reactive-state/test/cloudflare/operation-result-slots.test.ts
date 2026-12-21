@@ -1,16 +1,15 @@
-import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import { isCarriedJson, isJson } from '../../src/authority/canonical.ts';
-import { AuthorityEngine } from '../../src/authority/engine.ts';
-import { durableObjectSql } from '../../src/cloudflare/sql.ts';
 import {
+  commitsAfter,
   nativeResultText,
   operationResultCases,
   resultApplication,
   resultReceipts,
 } from '../support/operation-result-slots.ts';
 import { authority } from './helpers.ts';
+import { withEngine } from './todo-app-database.ts';
 
 describe('operation result own slots', () => {
   it.each(operationResultCases)('$name', async (test) => {
@@ -24,21 +23,15 @@ describe('operation result own slots', () => {
     expect(isCarriedJson(fixture.value)).toBe(fixture.valid !== false);
     expect(isJson(fixture.value)).toBe(fixture.strict ?? fixture.valid !== false);
 
-    const kept = await runInDurableObject(authority(), async (_instance, state) => {
-      const application = resultApplication(fixture.value, fixture.revision !== undefined);
-      const engine = new AuthorityEngine({
-        ...application.options,
-        sql: durableObjectSql(state.storage),
-      });
-      try {
-        return { ...(await resultReceipts(engine)), runs: application.runs() };
-      } finally {
-        await engine.close();
-      }
-    });
+    const application = resultApplication(fixture.value, fixture.commit === true);
+    const receipts = await withEngine(authority(), application.options, resultReceipts);
+    const kept = { ...receipts, runs: application.runs() };
 
+    // An operation of the application's tables answers no revision of its own, whether it wrote a
+    // row or not: a case that writes holds its result settled after the write, which the count of
+    // commits tells.
     expect(kept.first).toMatchObject({
-      committedRevision: fixture.revision ?? null,
+      committedRevision: null,
       deduplicated: false,
       result: fixture.expected,
     });
@@ -48,7 +41,7 @@ describe('operation result own slots', () => {
       nativeResultText(kept.again.result),
     ]).toStrictEqual([nativeResultText(fixture.expected), nativeResultText(fixture.expected)]);
     expect({ stats: kept.stats, runs: kept.runs, calls: fixture.calls }).toMatchObject({
-      stats: { deduplicated: 1, operationRuns: 1 },
+      stats: { commits: commitsAfter(fixture.commit === true), deduplicated: 1, operationRuns: 1 },
       runs: 1,
       calls: [],
     });

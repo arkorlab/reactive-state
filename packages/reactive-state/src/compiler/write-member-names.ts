@@ -4,8 +4,6 @@ import {
   isIdentifier,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
-  isPrefixUnaryExpression,
-  SyntaxKind,
   isStringLiteral,
   type NumericLiteral,
   type PropertyName,
@@ -14,7 +12,7 @@ import {
 import { unwrapped } from './bounded.ts';
 
 /** The key JavaScript gives a member written as the number `key` is: `'1.5'` of `1.50`. */
-export function numberKey(key: NumericLiteral): string | undefined {
+function numberKey(key: NumericLiteral): string | undefined {
   const value = Number(key.text);
   return Number.isNaN(value) ? undefined : String(value);
 }
@@ -23,18 +21,10 @@ export function numberKey(key: NumericLiteral): string | undefined {
  * What a key the code computes is, as text: of text, a template or a number, `'box'`, `0`. None of
  * anything else, which may be any.
  */
-export function keyName(computed: Expression): string | undefined {
+function keyName(computed: Expression): string | undefined {
   const key = unwrapped(computed);
   if (isNumericLiteral(key)) {
     return numberKey(key);
-  }
-  if (
-    isPrefixUnaryExpression(key) &&
-    (key.operator === SyntaxKind.MinusToken || key.operator === SyntaxKind.PlusToken)
-  ) {
-    const operand = unwrapped(key.operand);
-    if (isNumericLiteral(operand))
-      return String((key.operator === SyntaxKind.MinusToken ? -1 : 1) * Number(operand.text));
   }
   return isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key) ? key.text : undefined;
 }

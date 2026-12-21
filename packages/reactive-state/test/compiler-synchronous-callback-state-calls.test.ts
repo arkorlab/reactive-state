@@ -13,10 +13,17 @@ interface Case {
 
 const HOOKS = new Set(['useEstimate', 'useFilter']);
 
+/** What a hook's call written in the statement is refused by, called or not. */
+const HOOK_IN_CONST =
+  'refused:`useEstimate` is called on its own, with `const`, as state is declared';
+
 /**
- * `nestedStateCall` inspects arrow and function expressions, inline object methods/accessors,
- * inline constructed classes, and locally invoked helpers when they stand in an invocation or
- * member read, while still skipping uninvoked functions, methods, and instance initializers.
+ * A state's or a hook's call written in a statement of a component, beside the one that declares the
+ * state, refuses the statement wherever it stands outside the types (`nestedStateCall`,
+ * `statements.ts`): in a function too, called or not, as React calls a hook at a component's top level
+ * alone. These rows pinned a walk that followed each function, member and class to tell which runs as
+ * the statement does (the call's form has taken its place), and keep
+ * the answer of the form: what the walk took as never called is refused now (`HOOK_IN_CONST`).
  */
 const CASES: readonly Case[] = [
   {
@@ -116,13 +123,13 @@ const CASES: readonly Case[] = [
     source: 'const regular = (() => items.map((item) => format(item)))();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'curried-uninvoked-inner-arrow-pin',
     mode: 'constant',
     source: 'const regular = () => useEstimate(0), next = (() => () => useReactiveState(0))();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'uninvoked-object-and-class-pin',
     mode: 'constant',
     source:
@@ -130,7 +137,7 @@ const CASES: readonly Case[] = [
   },
 ];
 
-describe('synchronous function and callback state calls', () => {
+describe('state calls written in a statement, in functions and callbacks', () => {
   let api: API;
 
   beforeAll(() => {

@@ -1,4 +1,4 @@
-import { type Node, type SourceFile } from 'typescript/ast';
+import type { Node, SourceFile } from 'typescript/ast';
 
 /**
  * What a compile writes of the application's code, it writes as the source holds it — its comments,
@@ -79,6 +79,24 @@ export function literal(value: string): string {
 /** Whether `name` can be written as it is where a property is named, or must be quoted. */
 export function propertyName(name: string): string {
   return /^[$A-Z_a-z][\w$]*$/u.test(name) ? name : literal(name);
+}
+
+/**
+ * The words an export list may name that no declaration of a module takes: the reserved words, in
+ * module code, and `eval` and `arguments`, which strict code may not bind.
+ */
+const UNDECLARABLE: ReadonlySet<string> = new Set(
+  (
+    'arguments await break case catch class const continue debugger default delete do else enum ' +
+    'eval export extends false finally for function if implements import in instanceof interface ' +
+    'let new null package private protected public return static super switch this throw true try ' +
+    'typeof var void while with yield'
+  ).split(' '),
+);
+
+/** Whether a function or a constant can be declared by `name`, as an export of it is. */
+export function declarable(name: string): boolean {
+  return /^[$A-Z_a-z][\w$]*$/u.test(name) && !UNDECLARABLE.has(name);
 }
 
 /**

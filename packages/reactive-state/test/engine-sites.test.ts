@@ -1,10 +1,12 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it } from 'vitest';
 
-import { type CommitEvent, Engine, type EngineOptions } from '../src/authority/index.ts';
+import type { CommitEvent, Engine, EngineOptions } from '../src/authority/index.ts';
 import {
   type ComponentProgram,
   componentRef,
   type FieldReceipt,
+  fieldKey,
   type Json,
   type OperationArgument,
   PROTOCOL_VERSION,
@@ -15,10 +17,14 @@ import {
   type View,
 } from '../src/program.ts';
 import { forbidden, requireUser } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
-import { requireProjectAccess } from './support/app/permissions.ts';
 import { clientOf, clientsIn, textOf } from './support/frames.ts';
-import { application, BUILD, programs, SET_TITLE } from './support/program.ts';
+import { db, orm } from './support/todo-app/db.ts';
+import { opened as openedEngine } from './support/todo-app/engine.ts';
+import { requireProjectAccess } from './support/todo-app/permissions.ts';
+import { application, BUILD, SET_TITLE } from './support/todo-app/programs.ts';
+import { membershipIdsOf, todoChoicesOf } from './support/todo-app/reads.ts';
+import { todoRow } from './support/todo-app/rows.ts';
+import { counters, todos } from './support/todo-app/schema.ts';
 
 /**
  * The authority, rendering a composed page — the project fixture's second version: a root that
@@ -38,10 +44,7 @@ interface Opened {
 }
 
 async function open(options: Partial<EngineOptions> = {}): Promise<Opened> {
-  const engine = new Engine({ ...application, ...options });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await openedEngine(options);
   const commits: CommitEvent[] = [];
   engine.onCommit((event) => {
     commits.push(event);
@@ -52,6 +55,11 @@ async function open(options: Partial<EngineOptions> = {}): Promise<Opened> {
 }
 
 const PAGE = { filter: 'all', projectId: 'p1', selectedId: 't1' } as const;
+/** The keys a frame holds the titles of the page's two to-dos under: of the rows they bind. */
+const TITLES = {
+  t1: fieldKey(todoRow('p1', 't1').title),
+  t2: fieldKey(todoRow('p1', 't2').title),
+} as const;
 
 /** The composed project page, as the fixture's route renders it. */
 async function page(
@@ -121,7 +129,7 @@ async function operate(
 
 /** The test application's programs and its server operations, with `more` beside them. */
 function withPrograms(...more: readonly ComponentProgram[]): Partial<EngineOptions> {
-  return { programs: [...programs, ...more] };
+  return { programs: [...application.programs, ...more] };
 }
 
 /** The states of a component without any: none it writes, and no update. */
@@ -153,14 +161,8 @@ const inlineProject = program('components/inline-project', async (props, $) => {
   const initialSelectedId = typeof selected === 'string' ? selected : '';
   const user = await requireUser();
   const access = await requireProjectAccess(user, projectId);
-  const choices = await db.todos.findMany({
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-    select: { id: true, title: true },
-    where: { projectId },
-  });
-  const memberships = access.canManageMembers
-    ? await db.memberships.findMany({ orderBy: [{ id: 'asc' }], where: { projectId } })
-    : [];
+  const choices = await todoChoicesOf(projectId);
+  const members = access.canManageMembers ? await membershipIdsOf(projectId) : [];
   const workspace = $.h(
     ProjectWorkspace,
     {
@@ -172,21 +174,19 @@ const inlineProject = program('components/inline-project', async (props, $) => {
     },
     $.h(ProjectSummary, { projectId }),
   );
-  const members =
+  const editors =
     access.canManageMembers &&
     $.h(
       'aside',
       null,
       $.h('h3', null, 'メンバーの編集権限'),
-      memberships.map((membership) =>
-        $.h(MemberEditor, { id: membership.id, key: membership.id, projectId }),
-      ),
+      members.map((id) => $.h(MemberEditor, { id, key: id, projectId })),
     );
   return $.h(
     'main',
     { 'data-testid': 'project-layout' },
     $.h('h2', null, access.project.title),
-    $.h('div', null, workspace, access.canEdit && $.h(ProjectCommands, { projectId }), members),
+    $.h('div', null, workspace, access.canEdit && $.h(ProjectCommands, { projectId }), editors),
   );
 });
 
@@ -231,7 +231,7 @@ describe('a composed page', () => {
     const splitView = await viewed(engine, alice, splitAfter, active);
     const inlineView = await viewed(engine, alice, inlineAfter, active);
 
-    expect(splitAfter.frame.fields['todos:t1:title']).toBe('書き直した題');
+    expect(splitAfter.frame.fields[TITLES.t1]).toBe('書き直した題');
     expect(inlineAfter.frame.fields).toStrictEqual(splitAfter.frame.fields);
     expect(textOf(inlineView.tree)).toBe(textOf(splitView.tree));
     expect(inlineView.frame.fields).toStrictEqual(splitView.frame.fields);
@@ -494,7 +494,7 @@ describe('a composed page', () => {
   describe('a site of a state the page follows', () => {
     /** A part whose state starts of what the database holds, and whose site reads the state. */
     const followed = program('components/followed', async (_props, $) => {
-      const todo = await db.todos.get('t1');
+      const [todo] = await orm.select().from(todos).where(eq(todos.id, 't1'));
       return $.client({
         props: {},
         sites: {
@@ -556,7 +556,7 @@ describe('a composed page', () => {
      * the page's `open` does; `note` is the page's.
      */
     const opening = program('components/opening', async (_props, $) => {
-      const todo = await db.todos.get('t1');
+      const [todo] = await orm.select().from(todos).where(eq(todos.id, 't1'));
       return $.client({
         props: {},
         sites: {
@@ -763,8 +763,8 @@ describe('a composed page', () => {
     const Editor = componentRef('components/todo-editor');
     // The parent decides from the database whether the part's editor may show at all.
     const parent = program('components/guarded-parent', async (_props, $) => {
-      const todo = await db.todos.get('t1');
-      return $.h(Guarded, { canEdit: todo !== null && !todo.completed });
+      const [todo] = await orm.select().from(todos).where(eq(todos.id, 't1'));
+      return $.h(Guarded, { canEdit: todo !== undefined && !todo.completed });
     });
     const guarded = program('components/guarded', (props, $) => {
       const canEdit = props['canEdit'] === true;
@@ -891,11 +891,12 @@ describe('a composed page', () => {
   });
 
   it('follows the view the page shows, not the one it showed first', async () => {
+    // A statement that names no key depends on its table, so a write of another project's to-do is
+    // a commit the done list depends on too: the commit it does not depend on is of another table,
+    // the counter's.
     const touched = {
-      estimate: async (id: Json): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update(id as string, { estimate: 9 });
-        });
+      count: async (): Promise<void> => {
+        await orm.update(counters).set({ count: 9 }).where(eq(counters.id, 'other'));
       },
     };
     const { alice, commits, engine } = await open({
@@ -905,18 +906,14 @@ describe('a composed page', () => {
     const done = await viewed(engine, alice, first, { d0: { filter: 'done' } });
     const watched = await engine.watch(alice, done.frame.subscription);
 
-    await operate(engine, alice, {
-      args: [{ json: 't3' }],
-      module: 'test/touch',
-      name: 'estimate',
-    });
+    await operate(engine, alice, { args: [], module: 'test/touch', name: 'count' });
     const elsewhere = commits.at(-1)!;
     await operate(engine, alice, { args: [{ json: 'p1' }], name: 'completeProject' });
     const completed = commits.at(-1)!;
     const again = await engine.watch(alice, done.frame.subscription);
 
     // The stream renders the done list with the detail closed, as the page shows them: what it
-    // showed when the subscription was issued, and nothing of p2's.
+    // showed when the subscription was issued, and nothing of the counter's.
     expect(watched.digest).toBe(watched.issued);
     expect(watched.dependsOn(elsewhere)).toBe(false);
     // The done list hears of p1's to-dos completed, and shows them.
@@ -936,8 +933,8 @@ describe('a composed page', () => {
     await write(engine, alice, { binding, updaterId: SET_TITLE, value: '一つ目のまま' });
     const after = await page(engine, alice);
 
-    expect(after.frame.fields['todos:t1:title']).toBe('一つ目のまま');
-    expect(after.frame.fields['todos:t2:title']).toBe('同期を確認する');
+    expect(after.frame.fields[TITLES.t1]).toBe('一つ目のまま');
+    expect(after.frame.fields[TITLES.t2]).toBe('同期を確認する');
   });
 
   it('keeps writing through a binding as the commits before it change what its parents are rendered with', async () => {
@@ -949,8 +946,9 @@ describe('a composed page', () => {
     await write(engine, alice, { binding, updaterId: SET_TITLE, value: 'あい' });
     const receipt = await write(engine, alice, { binding, updaterId: SET_TITLE, value: 'あいう' });
 
-    expect(receipt.committedRevision).toBe(3);
-    expect((await page(engine, alice)).frame.fields['todos:t1:title']).toBe('あいう');
+    // The first render is of revision 1, and each write commits, and again as the log tells of it.
+    expect(receipt.committedRevision).toBe(6);
+    expect((await page(engine, alice)).frame.fields[TITLES.t1]).toBe('あいう');
   });
 
   it('writes nothing through a binding of a to-do moved to another project, though the view names it', async () => {
@@ -972,7 +970,7 @@ describe('a composed page', () => {
     const Editor = componentRef('test/gated-editor');
     const gated = program('test/gated', (_, $) => $.h(Gate, null, $.h(Editor, { id: 't1' })));
     const gate = program('test/gate', async (props, $) => {
-      const held = await db.counters.get('other');
+      const [held] = await orm.select().from(counters).where(eq(counters.id, 'other'));
       if ((held?.count ?? 0) < 100) {
         forbidden();
       }
@@ -985,16 +983,14 @@ describe('a composed page', () => {
         return $.client({
           props: {},
           slots: {},
-          states: { title: db.todos.ref(props['id'] as string).title },
+          states: { title: db.todos.where(eq(todos.id, props['id'] as string)).title },
         });
       },
       { updaters: { [SET_TITLE]: { keys: ['title'], kind: 'set' } }, writable: ['title'] },
     );
     const lower = {
       lower: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.counters.update('other', { count: 50 });
-        });
+        await orm.update(counters).set({ count: 50 }).where(eq(counters.id, 'other'));
       },
     };
     const { alice, engine } = await open({
@@ -1020,22 +1016,24 @@ describe('a composed page', () => {
   it('writes nothing through a binding of a component now rendered with other props where it stood', async () => {
     const Bound = componentRef('test/bound');
     const holder = program('test/holder', async (_, $) => {
-      const counter = await db.counters.get('main');
+      const [counter] = await orm.select().from(counters).where(eq(counters.id, 'main'));
       return $.h(Bound, { scope: counter?.title ?? '' });
     });
     const bound = program(
       'test/bound',
       async (_, $) => {
         await requireUser();
-        return $.client({ props: {}, slots: {}, states: { title: db.todos.ref('t1').title } });
+        return $.client({
+          props: {},
+          slots: {},
+          states: { title: db.todos.where(eq(todos.id, 't1')).title },
+        });
       },
       { updaters: { [SET_TITLE]: { keys: ['title'], kind: 'set' } }, writable: ['title'] },
     );
     const rename = {
       rename: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.counters.update('main', { title: 'another scope' });
-        });
+        await orm.update(counters).set({ title: 'another scope' }).where(eq(counters.id, 'main'));
       },
     };
     const { alice, engine } = await open({

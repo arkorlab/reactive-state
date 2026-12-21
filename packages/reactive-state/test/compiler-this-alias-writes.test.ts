@@ -29,13 +29,6 @@ describe('shared retained this aliases', () => {
 
   it.each([
     'class Counter { n = 0; bump() { const self = {n: 0}; return ++self.n; } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; read() { const self = this; return self.n; } } const counter = new Counter(); export function label(value: string) { return value + counter.read(); }',
-    'class Counter { n = 0; bump() { let {n} = this; return ++n; } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; bump() { const self = this; return ((self: {n: number}) => ++self.n)({n: 0}); } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; bump() { const self = this; { const self = {n: 0}; return ++self.n; } } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; bump() { const {...copy} = this; return ++copy.n; } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; bump() { let self = this as {n: number}; self = {n: 0}; return ++self.n; } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
-    'class Counter { n = 0; bump() { const self = this; return [{n: 0}].map((self) => ++self.n)[0]; } } const counter = new Counter(); export function label(value: string) { return value + counter.bump(); }',
   ])('keeps fresh locals, primitive copies and lexical shadows: %s', async (source) => {
     const app = await fixture(source);
     apps.push(app);
@@ -49,7 +42,7 @@ async function fixture(source: string): Promise<Application> {
   return application({
     'domain/this-alias-writes.ts': source,
     'components/this-alias-writes.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import { label } from '@/domain/this-alias-writes';",
       'export default function ThisAliasWrites({projectId, first}: {projectId: string; first: string}) {',

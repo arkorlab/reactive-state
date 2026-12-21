@@ -16,7 +16,10 @@ import { type Followed, type KeyColumn } from './keys.ts';
  * of those values is rendered again. An entry of no row — or of a row whose image lacks a key the
  * table declares now, which triggers made before it wrote — names the table alone: what read the
  * table is rendered again. Its records are read by the application's own SQL, whose plan says what
- * a render read (`client.ts`); `db.<table>` reads none of them.
+ * a render read (`client.ts`); `db.<table>` reads none of them. A page tells the server's clock as
+ * it was read, and each entry of a row or of a table when its commit wrote it, by the same clock, in
+ * milliseconds: what an authority that starts again tells an entry written again under its place by
+ * (`ExternalFollower`).
  */
 
 export type { Queryable } from './digest.ts';
@@ -35,6 +38,16 @@ function logNumber(value: unknown, what: string): number {
     throw new TypeError(`The change log's ${what} is not a whole number.`);
   }
   return number;
+}
+
+/**
+ * What a page or an entry tells of the server's clock, as PostgreSQL answered it — a `bigint` read
+ * as a number, a `BigInt` or text: none where it tells none — an entry folded into its table's last
+ * — or what it holds is no whole number of milliseconds. A read of the log fails of no stamp.
+ */
+function clockOf(value: unknown): number | undefined {
+  const clock = typeof value === 'string' || typeof value === 'bigint' ? Number(value) : value;
+  return typeof clock === 'number' && Number.isSafeInteger(clock) && clock >= 0 ? clock : undefined;
 }
 
 /** The one row a page's statement answers. */
@@ -73,9 +86,12 @@ function valuesOf(
   return values;
 }
 
-/** One entry of the log as a change: of the row it keeps, before or after, or of the table alone. */
+/**
+ * One entry of the log as a change: of the row it keeps, before or after, or of the table alone,
+ * with when it was written where the page tells it — not of an entry folded into its table's last.
+ */
 function changeOf(entry: unknown, followed: Followed): ExternalChange {
-  const [seq, schema, name, side, image] = Array.isArray(entry) ? (entry as unknown[]) : [];
+  const [seq, schema, name, side, image, at] = Array.isArray(entry) ? (entry as unknown[]) : [];
   if (typeof schema !== 'string' || typeof name !== 'string') {
     throw new TypeError('An entry of the change log names no table.');
   }
@@ -85,12 +101,14 @@ function changeOf(entry: unknown, followed: Followed): ExternalChange {
   const table = followed.byRelation.get(relation) ?? relation;
   const keys = followed.keysByTable.get(table);
   const values = keys === undefined ? undefined : valuesOf(image, keys);
+  const written = clockOf(at);
+  const stamp = written === undefined ? {} : { at: written };
   if (values === undefined || (side !== 'before' && side !== 'after')) {
-    return { id: '', seq: number, table };
+    return { id: '', seq: number, table, ...stamp };
   }
   return side === 'before'
-    ? { after: null, before: values, id: ROW, seq: number, table }
-    : { after: values, before: null, id: ROW, seq: number, table };
+    ? { after: null, before: values, id: ROW, seq: number, table, ...stamp }
+    : { after: values, before: null, id: ROW, seq: number, table, ...stamp };
 }
 
 /** The entries of a page, as its statement aggregated them: `[seq, schema, table, side, image]`. */
@@ -108,8 +126,14 @@ function entriesOf(page: unknown, followed: Followed): readonly ExternalChange[]
  */
 const FOLD = { turns: 10 } as const;
 
+/** A timestamp of the server's, `expression`, as whole milliseconds since the epoch. */
+function milliseconds(expression: string): string {
+  return `pg_catalog.floor(extract(epoch FROM ${expression}) * 1000)::pg_catalog.int8`;
+}
+
 /**
- * The page of the log after `$1`, `$2` entries at most, with its head, floor and epoch. The head is
+ * The page of the log after `$1`, `$2` entries at most, with its head, floor and epoch, the
+ * server's clock as it is read (`now`) and each entry's stamp, both in milliseconds. The head is
  * the last number a committed entry holds, in the read that reads the entries: a follower that has
  * read to it has read every entry before it, as numbers are taken in the order of the commits
  * (`capture.ts`). Past a prune there may be none, so the prune's number is the head then. The floor
@@ -126,13 +150,13 @@ function pageSql(namespace: string): string {
   const log = `"log" AS MATERIALIZED (SELECT h."epoch", h."pruned", greatest(h."pruned", coalesce((SELECT max("seq") FROM ${changes}), 0)) AS "head" FROM ${head} AS h)`;
   const far = `(SELECT l."head" FROM "log" AS l) - $1 > $3`;
   const farther = `(SELECT l."head" FROM "log" AS l) - $1 > $4`;
-  const page = `SELECT "seq", "schema_name", "table_name", "side", "image" FROM ${changes} WHERE "seq" > $1 AND NOT ${far} ORDER BY "seq" LIMIT $2`;
+  const page = `SELECT "seq", "schema_name", "table_name", "side", "image", "at" FROM ${changes} WHERE "seq" > $1 AND NOT ${far} ORDER BY "seq" LIMIT $2`;
   const folded = `SELECT max("seq") AS "seq", "schema_name", "table_name" FROM ${changes} WHERE "seq" > $1 AND ${far} AND NOT ${farther} GROUP BY "schema_name", "table_name"`;
   const overflows = `(${farther} OR (SELECT count(*) FROM "folded") > $2)`;
   const floor = `CASE WHEN ${overflows} THEN l."head" + 1 ELSE coalesce((SELECT min("seq") FROM ${changes}), CASE WHEN l."head" = 0 THEN 0 ELSE l."head" + 1 END) END`;
-  const rows = `(SELECT json_agg(json_build_array(p."seq", p."schema_name", p."table_name", p."side", p."image") ORDER BY p."seq") FROM "page" AS p)`;
+  const rows = `(SELECT json_agg(json_build_array(p."seq", p."schema_name", p."table_name", p."side", p."image", ${milliseconds('p."at"')}) ORDER BY p."seq") FROM "page" AS p)`;
   const tables = `(SELECT json_agg(json_build_array(f."seq", f."schema_name", f."table_name") ORDER BY f."seq") FROM "folded" AS f WHERE NOT ${overflows})`;
-  return `WITH ${log}, "page" AS (${page}), "folded" AS (${folded}) SELECT l."epoch", ${schema}."ddl_count"() AS "ddl", ${schema}."next_number"() AS "next", l."head", ${floor} AS "floor", coalesce(${rows}, ${tables}, '[]'::pg_catalog.json) AS "page" FROM "log" AS l`;
+  return `WITH ${log}, "page" AS (${page}), "folded" AS (${folded}) SELECT l."epoch", ${schema}."ddl_count"() AS "ddl", ${schema}."next_number"() AS "next", l."head", ${floor} AS "floor", ${milliseconds('pg_catalog.clock_timestamp()')} AS "now", coalesce(${rows}, ${tables}, '[]'::pg_catalog.json) AS "page" FROM "log" AS l`;
 }
 
 /**
@@ -179,12 +203,14 @@ export function sqlStore(client: Queryable, followed: Followed): ExternalStore {
         followed.schema.generation += 1;
       }
       counted = ddl;
+      const now = clockOf(row['now']);
       return {
         changes: entriesOf(row['page'], followed),
         // Observed session changes can change and change back before the digest is read again.
         epoch: `${epoch}:${ddl}:${digest}:${String(followed.schema.context ?? 0)}`,
         floor: logNumber(row['floor'], 'floor'),
         head,
+        ...(now !== undefined && { now }),
       };
     },
   };

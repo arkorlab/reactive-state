@@ -1,7 +1,16 @@
 import { assertedSessionOf } from '../asserted.ts';
-import { type AuthorityEngine, engineNow } from '../authority/engine.ts';
-import { AuthorityError } from '../authority/errors.ts';
+import type { AuthorityEngine } from '../authority/engine.ts';
+import { AuthorityError, signInFirst } from '../authority/errors.ts';
+import { assertLiveStreamRoom, VisitorStreams } from '../authority/live-stream-capacity.ts';
 import type { CommitEvent, Watched } from '../authority/model.ts';
+import {
+  type Listened,
+  listenedOf,
+  type Notice,
+  noticeEvent,
+  type Paid,
+} from '../authority/personal-notices.ts';
+import { endedResource, engineNow } from '../authority/sessions.ts';
 import { holderOf, holderRefused } from '../authority/stream-admission.ts';
 import type { SessionId } from '../client/contract.ts';
 import { REVOKING_STATUSES } from '../status.ts';
@@ -38,6 +47,21 @@ import { OpenStreams, StreamProbes } from './stream-probe.ts';
  * once the session's own expiry has come is the expiry's and not an end: the stream is renewed then
  * as well.
  *
+ * An asserted session's stream is told of its user's views that changed (`personal-notices.ts`),
+ * and says each as a `notice` outside the pull, as it is told — which, as any text said, leaves the
+ * heartbeat an interval on — after the bare one it says as it opens, past its first frame. A notice
+ * that comes while the reader has yet to take what it was sent is dropped, and a bare one owed in
+ * its place: the first thing the stream says after, before a frame, a heartbeat or anything else,
+ * and said as soon as the reader takes what it was sent — but where a render of the root is under
+ * way as it does: the pull is that render's then, and begins again as it settles, so what is owed
+ * is said then, before its frame, the render bounded by the evaluation's timeout once its turn in
+ * the engine's queue comes. A pull is the one word a stream has that
+ * its reader took what was queued, and one kept waiting hears none: so a notice said outside the
+ * pull ends it, as a frame does — and so does a heartbeat said outside it to find a reader gone
+ * (`beat`) — and the stream pulls again as the reader takes it: the pull that then begins says
+ * what is owed. A stream says no notice once its session lasts no more:
+ * what is owed is let go of then, and the stream goes on to `revoked`, or `renew`, as it would.
+ *
  * Before a stream past its session's cap is refused, each of the session's streams here is written a
  * heartbeat outside its pull, once a second at most, and the stream, with any other asked for
  * meanwhile, waits a moment for places given back (`stream-probe.ts`): the Function a browser leaves
@@ -63,13 +87,15 @@ function event(name: string, data: unknown): string {
 }
 
 /**
- * What a `frame` event says: the revision of a render that shows something other than the page
- * does, and nothing more, as the Node authority's does. The page renders its root again itself,
- * through the application's own route, so a commit costs the stream no more than that there is
- * something newer to show.
+ * What a `frame` event says: the revision and the digest of a render that shows something other
+ * than the page does, and nothing more, as the Node authority's does. The page renders its root
+ * again itself, through the application's own route, so a commit costs the stream no more than that
+ * there is something newer to show — or, at the revision the page shows, that it shows otherwise.
  */
-function announcement(watched: Watched): { readonly frame: { readonly revision: number } } {
-  return { frame: { revision: watched.revision } };
+function announcement(watched: Watched): {
+  readonly frame: { readonly digest: string; readonly revision: number };
+} {
+  return { frame: { digest: watched.digest, revision: watched.revision } };
 }
 
 /**
@@ -89,7 +115,10 @@ interface Following {
   readonly heartbeatMs: number;
   /** The streams open now, which a follower leaves as it ends. */
   readonly open: OpenStreams<Follower>;
-  /** Gives back the place the stream was admitted with (`AuthorityEngine.admitStream`), once. */
+  /**
+   * Gives back the place the stream was admitted with, once: a session's among the engine's
+   * (`AuthorityEngine.admitStream`), a visitor of none's among the visitors' (`VisitorStreams`).
+   */
   readonly release: () => void;
 }
 
@@ -118,13 +147,44 @@ class Follower {
   /** The controller the stream started with, which a heartbeat said outside a pull writes to. */
   #controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   #ended = false;
+  /** The session ended while the initial render or expiry was still being read. */
+  #revokedAt: number | undefined;
+  /**
+   * The stream's listener of the notices of its user's views, from its start: none of a demo
+   * session, or a visitor of none.
+   */
+  #listened: Listened | undefined;
+  /** The bare notice owed a reader that was behind as notices came: of the last it was not sent. */
+  #owed: Notice | undefined;
+  /**
+   * How many times the stream said something outside a pull — a notice, or a heartbeat to find a
+   * reader gone (`beat`): one said since a pull began is its event.
+   */
+  #outside = 0;
 
   constructor(following: Following) {
     this.#following = following;
     // Listening before the first render, so that a commit between that render and the stream's
     // first pull is not lost: it announces a revision newer than the render before it.
+    const { holder, sessionId } = following;
+    const resource =
+      holder === undefined
+        ? undefined
+        : endedResource({
+            id: holder,
+            ...(typeof sessionId !== 'string' && { key: holder }),
+          });
     this.#unsubscribe = following.engine.onCommit((committed) => {
-      if (this.#counts(committed)) {
+      const controller = this.#controller;
+      if (
+        resource !== undefined &&
+        committed.kind === 'session' &&
+        committed.changed.includes(resource)
+      ) {
+        // A paused reader has no pull waiting. End the reservation even if a render is in flight.
+        this.#revokedAt ??= committed.revision;
+        if (controller !== undefined) this.#revoke(controller, this.#revokedAt);
+      } else if (this.#counts(committed)) {
         this.#announced = Math.max(this.#announced, committed.revision);
         this.#wake?.('commit');
       }
@@ -142,13 +202,14 @@ class Follower {
   }
 
   /**
-   * Sends `text` and notes when the next heartbeat is due. A heartbeat written by `beat`
-   * satisfies any pending pull. A stream whose reader left while waiting or rendering is ended.
+   * Sends text after any pending bare notice. A heartbeat or notice sent outside the pull
+   * satisfies it and resets the heartbeat deadline.
    */
   #say(controller: ReadableStreamDefaultController<Uint8Array>, text: string): void {
     if (this.#ended) {
       return;
     }
+    this.#pay(controller);
     controller.enqueue(encoder.encode(text));
     this.#saidAt = Date.now();
     this.#wake?.('said');
@@ -160,8 +221,16 @@ class Follower {
    * pull waits again — a pull that enqueued nothing would never be made again.
    */
   async #pull(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
-    this.#clearPausedExpiry();
+    // The reader took what it was sent: a bare notice owed it is the pull's event, before anything.
+    if (this.#pay(controller)) {
+      return;
+    }
+    const outside = this.#outside;
     while (!this.#ended) {
+      // What was said outside the pull is its event: the next pull begins as the reader takes it.
+      if (this.#outside !== outside) {
+        return;
+      }
       // A session's expiry comes before another commit's render: a root that changes on and on
       // would otherwise keep a stream of a session open past it.
       if (Date.now() >= this.#expiresAt) {
@@ -201,10 +270,15 @@ class Follower {
     this.#pausedExpiry = undefined;
   }
 
-  /** Keep expiry scheduled while the probe's chunk is queued and no pull is waiting. */
+  /** Keep expiry scheduled while queued data prevents another pull. */
   #watchPausedExpiry(controller: ReadableStreamDefaultController<Uint8Array>): void {
     const remaining = this.#expiresAt - Date.now();
-    if (this.#ended || !Number.isFinite(remaining)) {
+    if (
+      this.#ended ||
+      (controller.desiredSize ?? 0) > 0 ||
+      this.#pausedExpiry !== undefined ||
+      !Number.isFinite(remaining)
+    ) {
       return;
     }
     this.#pausedExpiry = setTimeout(
@@ -221,6 +295,13 @@ class Follower {
       },
       Math.min(Math.max(remaining, 0) + 1, LONGEST_TIMER_MS),
     );
+  }
+
+  /** Ends this stream when its own session's end is committed. */
+  #revoke(controller: ReadableStreamDefaultController<Uint8Array>, revision: number): void {
+    const error = signInFirst();
+    this.#say(controller, event('revoked', { code: error.code, error: error.message, revision }));
+    this.#finish(controller);
   }
 
   /** An asserted stream's renewal, which closes it before its page asks the application again. */
@@ -249,9 +330,6 @@ class Follower {
         return true;
       }
       case 'said': {
-        if ((controller.desiredSize ?? 0) <= 0) {
-          this.#watchPausedExpiry(controller);
-        }
         return true;
       }
       case 'ended': {
@@ -306,7 +384,9 @@ class Follower {
       watched = await engine.watch(sessionId, subscription);
     } catch (error) {
       // Only a refusal of the session ends the subscription for good; anything else — a fault of
-      // the application's code too — only ends this stream, which the browser opens again.
+      // the application's code too — only ends this stream, which the browser opens again. The
+      // refusal says the revision it was made at: a render of the root from before it is the
+      // refused viewer's, which a page shows no more, and one from it on is the root as it is now.
       if (error instanceof AuthorityError && REVOKING_STATUSES.has(error.status)) {
         this.#say(controller, this.#refused(error));
       }
@@ -333,23 +413,28 @@ class Follower {
    * them apart, and the page asks the application whether the session stands in either case. The
    * session's `expires` decides, by the engine's own clock (`engineNow`), the one it refused by,
    * which is not always `Date.now`: not `#expiresAt`, the stream's own deadline, a time of this
-   * isolate's clock that comes earlier where the page asks again before the session ends.
+   * isolate's clock that comes earlier where the page asks again before the session ends. A
+   * `revoked` says the revision the refusal was made at.
    */
   #refused(error: AuthorityError): string {
     const { engine, sessionId } = this.#following;
     const asserted = assertedSessionOf(sessionId);
     return asserted !== undefined && engineNow(engine) >= asserted.expires
       ? event('renew', {})
-      : event('revoked', { code: error.code, error: error.message });
+      : event('revoked', { code: error.code, error: error.message, revision: engine.revision() });
   }
 
-  /** Says that there is a newer render, where it shows something other than the page does. */
+  /**
+   * Says that there is a newer render, where it shows something other than the page does: one that
+   * refuses the root to the viewer as `denied`, which a page hides the root on at once.
+   */
   #show(controller: ReadableStreamDefaultController<Uint8Array>, watched: Watched): boolean {
     if (watched.digest === this.#shown) {
       return false;
     }
     this.#shown = watched.digest;
-    this.#say(controller, event('frame', announcement(watched)));
+    const name = watched.status === 'forbidden' ? 'denied' : 'frame';
+    this.#say(controller, event(name, announcement(watched)));
     return true;
   }
 
@@ -362,9 +447,79 @@ class Follower {
   }
 
   /**
+   * Says the bare notice owed the reader, where one is and the session the stream registered for
+   * still lasts (`Listened.pay`), of the revision as it is paid where it had none; lets it go where
+   * the session lasts no more; keeps it, saying nothing, where that could not be read — a storage
+   * fault, said once — for the next occasion. Answers whether it said it.
+   */
+  #pay(controller: ReadableStreamDefaultController<Uint8Array>): boolean {
+    const owed = this.#owed;
+    if (owed === undefined || this.#ended) {
+      return false;
+    }
+    // Of a stream of no listener, nothing is said: none was told it.
+    const paid: Paid = this.#listened === undefined ? { kind: 'drop' } : this.#listened.pay(owed);
+    if (paid.kind === 'keep') {
+      return false;
+    }
+    this.#owed = undefined;
+    if (paid.kind === 'drop') {
+      return false;
+    }
+    controller.enqueue(encoder.encode(noticeEvent(paid.notice)));
+    this.#saidAt = Date.now();
+    return true;
+  }
+
+  /**
+   * Says a notice of the user's views (`event: notice`), named (`named`), as it is told, outside
+   * the pull, where the reader has taken what it was sent — after the bare one owed it, where one
+   * is (`#say`) — which ends the pull under way; drops it otherwise, owing the reader its bare one
+   * (`bare`), which says the count of the last it was not sent, of nothing more made of it.
+   */
+  #notice(bare: Notice, named: (() => Notice) | undefined): void {
+    const controller = this.#controller;
+    if (controller === undefined || this.#ended) {
+      return;
+    }
+    // Withheld — its session could not be verified — or the reader behind: owed, the latest.
+    if (named === undefined || (controller.desiredSize ?? 0) <= 0) {
+      this.#owed = bare;
+      return;
+    }
+    this.#pay(controller);
+    // A notice owed before that could not be paid yet, which a named one may not overtake.
+    if (this.#owed !== undefined) {
+      this.#owed = bare;
+      return;
+    }
+    this.#outside += 1;
+    this.#say(controller, noticeEvent(named()));
+  }
+
+  /**
+   * Registers the stream's listener of the notices of its user's views, and says the bare one it
+   * opens with: the user's last count, and the revision now.
+   */
+  #listen(controller: ReadableStreamDefaultController<Uint8Array>): void {
+    if (this.#ended) {
+      return;
+    }
+    const { engine, sessionId } = this.#following;
+    this.#listened = listenedOf(engine, sessionId, (bare, named) => {
+      this.#notice(bare, named);
+    });
+    if (this.#listened !== undefined) {
+      this.#owed = this.#listened.opened;
+      this.#pay(controller);
+    }
+  }
+
+  /**
    * The stream of the root as `initial` rendered it, once this follower listened, for a session
    * that expires `expiresIn` milliseconds from now: after its opening, its first event is a frame
-   * where the render shows something other than what the subscription was issued for.
+   * where the render shows something other than what the subscription was issued for, and then,
+   * of an asserted session, the bare notice of its user's count.
    */
   stream(initial: Watched, expiresIn: number): ReadableStream<Uint8Array> {
     this.#rendered = initial.revision;
@@ -385,14 +540,22 @@ class Follower {
       cancel: () => {
         this.end();
       },
-      pull: async (controller) => this.#pull(controller),
+      pull: async (controller) => {
+        this.#clearPausedExpiry();
+        await this.#pull(controller);
+        this.#watchPausedExpiry(controller);
+      },
       start: (controller) => {
         this.#controller = controller;
         this.#say(controller, OPENING);
-        if (asserted !== undefined && startedAt >= this.#expiresAt) {
+        if (this.#revokedAt !== undefined) {
+          this.#revoke(controller, this.#revokedAt);
+        } else if (asserted !== undefined && startedAt >= this.#expiresAt) {
           this.#renew(controller);
         } else {
           this.#show(controller, initial);
+          this.#listen(controller);
+          this.#watchPausedExpiry(controller);
         }
       },
     });
@@ -409,13 +572,15 @@ class Follower {
    * timer's next heartbeat, which is then due an interval after it. A stream that ended, or has not
    * started, says nothing; nor does one whose reader has yet to take what it was sent last: what
    * it holds finds a reader that left as a heartbeat would, and one still there is sent no more
-   * than it takes.
+   * than it takes. As a notice said outside the pull, it ends the pull under way, which then begins
+   * again as the reader takes it — saying first a bare notice owed the reader meanwhile.
    */
   beat(): void {
     const controller = this.#controller;
     if (controller === undefined || (controller.desiredSize ?? 0) <= 0) {
       return;
     }
+    this.#outside += 1;
     this.#say(controller, HEARTBEAT);
   }
 
@@ -428,33 +593,42 @@ class Follower {
     this.#clearPausedExpiry();
     this.#unsubscribe();
     this.#unfollow();
+    this.#listened?.stop();
     this.#following.open.delete(this);
     this.#following.release();
     this.#wake?.('ended');
   }
 }
 
-/** The object's event streams: each opened for a session its root renders for, and counted. */
+/**
+ * The object's event streams: each opened for a session its root renders for, and counted — a
+ * visitor of none's among the visitors' too (`VisitorStreams`).
+ */
 export class EventStreams {
   readonly #engine: AuthorityEngine;
   readonly #heartbeatMs: number;
   readonly #open = new OpenStreams<Follower>();
   /** What finds the streams whose readers left, of a session at its cap (`stream-probe.ts`). */
   readonly #probes = new StreamProbes();
+  readonly #visitors: VisitorStreams;
+  #opening = 0;
 
   constructor(engine: AuthorityEngine, heartbeatMs = HEARTBEAT_MS) {
     this.#engine = engine;
     this.#heartbeatMs = heartbeatMs;
+    this.#visitors = new VisitorStreams(engine);
   }
 
   /**
-   * A place for a stream of the session (`admitStream`). One the admission refuses at the cap of
-   * the session's holder (`holderRefused`) — whatever holds those places: streams open here, or
-   * ones still rendering for the first time — waits for the holder's probe (`stream-probe.ts`), and
-   * asks again as places are given back. Any other refusal, the authority's own cap's, is thrown at
-   * once.
+   * A place for a stream of the session (`admitStream`), at once where it is admitted. One the
+   * admission refuses at the cap of the session's holder (`holderRefused`) — whatever holds those
+   * places: streams open here, or ones still rendering for the first time — waits for the holder's
+   * probe (`stream-probe.ts`), and asks again as places are given back. Any other refusal, the
+   * authority's own cap's, is thrown at once.
+   *
+   * @returns The place's release where it is admitted at once, else a promise of it.
    */
-  async #admitted(sessionId: SessionId): Promise<() => void> {
+  #admitted(sessionId: SessionId): (() => void) | Promise<() => void> {
     try {
       return this.#engine.admitStream(sessionId);
     } catch (error) {
@@ -475,38 +649,47 @@ export class EventStreams {
   /**
    * The session's stream for the root `subscription` follows. The root is rendered here first,
    * before there is any stream: a refusal of it — no session, a subscription of another session's
-   * or of another build — is thrown, for the caller to answer as an ordinary refusal. So is a
-   * session's, or the authority's, having as many streams open as it may (`admitStream`), before
-   * anything renders or listens — a session's after its streams here were written to, once a
-   * second at most, and a wait for places given back (`#admitted`): a wait outside the engine's
-   * queue, which nothing here holds.
+   * or of another build, a session that ended since the render — is thrown, for the caller to answer
+   * as an ordinary refusal. Its place is taken before that, or refused: among all the streams (503)
+   * and a visitor of none's among the visitors' too (503), and a session's among the engine's
+   * (`admitStream`, 429) — a session's after its streams here were written to, once a second at
+   * most, and a wait for places given back (`#admitted`): a wait outside the engine's queue, which
+   * nothing here holds.
    */
   async open(sessionId: SessionId, subscription: string): Promise<ReadableStream<Uint8Array>> {
-    const admitted = await this.#admitted(sessionId);
-    const holder = holderOf(admitted);
-    const follower = new Follower({
-      engine: this.#engine,
-      heartbeatMs: this.#heartbeatMs,
-      holder,
-      open: this.#open,
-      release: () => {
-        admitted();
-        if (holder !== undefined) {
-          this.#probes.released(holder);
-        }
-      },
-      sessionId,
-      subscription,
-    });
-    let initial: Watched;
-    let expiresIn: number;
+    assertLiveStreamRoom(this.#open.size + this.#opening);
+    const leave = this.#visitors.admit(subscription);
+    this.#opening += 1;
+    let follower: Follower | undefined;
     try {
-      initial = await this.#engine.watch(sessionId, subscription);
-      expiresIn = await this.#engine.expiresIn(sessionId);
+      // A visitor of none holds no session's place: the visitors' is the one it took. Where the
+      // place is given at once the stream goes on in the same turn, as a visitor's does.
+      const place = this.#engine.countsAsVisitor(subscription) ? leave : this.#admitted(sessionId);
+      const admitted = typeof place === 'function' ? place : await place;
+      const holder = holderOf(admitted);
+      follower = new Follower({
+        engine: this.#engine,
+        heartbeatMs: this.#heartbeatMs,
+        holder,
+        open: this.#open,
+        release: () => {
+          admitted();
+          if (holder !== undefined) {
+            this.#probes.released(holder);
+          }
+        },
+        sessionId,
+        subscription,
+      });
+      const initial = await this.#engine.watch(sessionId, subscription);
+      const expiresIn = await this.#engine.expiresIn(sessionId, subscription);
+      return follower.stream(initial, expiresIn);
     } catch (error) {
-      follower.end();
+      follower?.end();
+      leave();
       throw error;
+    } finally {
+      this.#opening -= 1;
     }
-    return follower.stream(initial, expiresIn);
   }
 }

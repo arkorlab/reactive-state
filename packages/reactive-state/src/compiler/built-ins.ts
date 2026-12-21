@@ -1,6 +1,6 @@
 /**
  * The language's own globals, its namespaces, its classes and its functions — every member of which
- * is a function, a prototype or a symbol, but the numbers `member-reads.ts` names: `Math.max`,
+ * is a function, a prototype or a symbol, but numbers, as `Math.PI` is: `Math.max`,
  * `JSON.stringify`, `Symbol.iterator`, `Array.prototype`, `NaN.toFixed` — which every engine that
  * runs the application holds, the browser's and the authority's alike.
  */
@@ -68,22 +68,10 @@ export const BUILT_INS: ReadonlySet<string> = new Set([
   'WebAssembly',
 ]);
 
-/** The platform's compression streams, made of a format each (`COMPRESSION_FORMATS`). */
-export const COMPRESSION_STREAMS: ReadonlySet<string> = new Set([
-  'CompressionStream',
-  'DecompressionStream',
-]);
-
-/**
- * The formats a compression stream takes on every side — the browsers', Node's, workerd's — of
- * which Node's `brotli` is none of workerd's.
- */
-export const COMPRESSION_FORMATS: ReadonlySet<string> = new Set(['deflate', 'deflate-raw', 'gzip']);
-
 /**
  * The platform's globals the browser and the authority's runtimes — Node's, workerd's — hold alike,
  * of what they are given alone: what makes and reads URLs, text, bodies and streams, a copy of a
- * value, a log. Not those of chance, of the time or of where they run (`settled.ts`).
+ * value, a log. Not those of chance, of the time or of where they run.
  */
 export const PLATFORM_ALIKE: ReadonlySet<string> = new Set([
   'AbortController',

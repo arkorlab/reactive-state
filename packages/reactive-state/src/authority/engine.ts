@@ -1,74 +1,90 @@
 import { randomBytes } from 'node:crypto';
 
 import {
-  type ChangeEvent,
   type ComponentProgram,
   type FieldReceipt,
   type OperationReceipt,
   type RenderResult,
 } from '../program.ts';
-import type { GateAnswer, GuardAnswer, SharedRenderAnswer, SiteShape } from '../routing.ts';
+import type {
+  GateAnswer,
+  GuardAnswer,
+  SharedRenderAnswer,
+  ShellResumeAnswer,
+  SiteShape,
+} from '../routing.ts';
 import { type DatabaseDefinition, definitionOf } from '../server/schema.ts';
 import { watchUntracked } from '../server/untracked.ts';
-import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, UNKNOWN_COMPONENT } from '../status.ts';
-import { verifySubscription } from './bindings.ts';
+import { HTTP_NOT_FOUND, UNKNOWN_COMPONENT } from '../status.ts';
+import { signedForSession } from './bindings.ts';
+import { ChildStore } from './child-store.ts';
 import { Committer } from './commits.ts';
 import { Database } from './database.ts';
-import { Diagnostics } from './diagnostics.ts';
-import { held, reporterOf } from './error-hook.ts';
-import { assertId, buildMismatch, refusal, signInFirst } from './errors.ts';
-import { timeoutOf } from './evaluation.ts';
-import { afterOperation, externalTailOf } from './external-engine.ts';
+import { Diagnostics, personalCountsOf } from './diagnostics.ts';
+import { activeSession } from './engine-refusals.ts';
+import { operationOf, type Writing, writeOf } from './engine-writes.ts';
+import { reporterOf } from './error-hook.ts';
+import { buildMismatch, refusal, signInFirst } from './errors.ts';
+import { clocksOf, timeoutOf } from './evaluation.ts';
+import { externalTailOf } from './external-engine.ts';
 import { type ExternalTail, pollIntervalOf } from './external-tail.ts';
 import { storesOf } from './external.ts';
-import { writeField } from './fields.ts';
-import { frameOf } from './frames.ts';
+import { type Following, followingOf } from './frame-following.ts';
+import { resultOf } from './frames.ts';
+import { HOLD, type Holding } from './holds.ts';
 import { Memo } from './memo.ts';
-import { emptyMetrics } from './metrics.ts';
-import type {
-  AuthorityEngineOptions,
-  CommitListener,
-  Core,
-  Metrics,
-  PublicSnapshot,
-  Session,
-  Stats,
-  Watched,
+import {
+  type Asked,
+  type AuthorityEngineOptions,
+  type CommitListener,
+  type Core,
+  type Metrics,
+  metricsAtStart,
+  type Session,
+  type Stats,
+  type Watched,
 } from './model.ts';
+import { NoticeCounts } from './notice-counts.ts';
 import { OperationFlights } from './operation-flights.ts';
-import { type Registry, registryOf } from './programs.ts';
-import { PublicViews } from './public.ts';
-import { publishes } from './records.ts';
-import { fieldOperationOf, operationCallOf, rootOf, viewRequestOf } from './requests.ts';
+import { answering, Deferrer, HOST, type Hosting, writesOf } from './parts.ts';
+import { expiredUser, type Keeping, keptAnswer, keptRender } from './personal-answer.ts';
+import { PUMP, type Pumping, TAIL } from './personal-jobs.ts';
+import { keepingOf } from './personal-keeping.ts';
+import { noticing } from './personal-notices.ts';
+import { operationNames, type Registry, registryOf } from './programs.ts';
+import { propertyProjectionOf } from './property-projection.ts';
+import { Queue } from './queue.ts';
+import { expiredReaderOf, rootOf, viewRequestOf } from './requests.ts';
 import { guardedRouteOf, guardRequestOf, routeGuards } from './route-guards.ts';
 import { routeRegistryOf } from './route-registry.ts';
-import { seedDatabase } from './seed.ts';
-import { endedResource, Sessions } from './sessions.ts';
+import { clockOf, endedResource, Sessions } from './sessions.ts';
+import { SharedChildren } from './shared-children.ts';
+import type { SharedFollowing } from './shared-following.ts';
 import type { SiteFetch } from './shared-generate.ts';
-import { gateRequestOf, sharedRequestOf } from './shared-requests.ts';
+import { gateRequestOf, sharedRequestOf, shellResumeRequestOf } from './shared-requests.ts';
 import { SharedStore } from './shared-store.ts';
-import { type SharedFollowing, SharedViews } from './shared-views.ts';
+import { SharedViews } from './shared-views.ts';
 import { StreamAdmission } from './stream-admission.ts';
+import { viewedOf, watchedOf } from './subscription-renders.ts';
 import { Tables } from './tables.ts';
-import { type Root, statusView, viewOf } from './views.ts';
+import { type Root, statusView } from './views.ts';
 
 /**
  * The authority: one SQLite database (`SqlDriver`: Node's on a developer's machine, a Durable
- * Object's on Cloudflare) holding the tables the application declares, and one queue every call
- * joins, with nothing else of the authority's inside one. A call that runs the application's code —
- * a page's render, a write's replay of the components along its binding's path, a server
- * operation — holds the queue while it awaits that code, so every component of a page reads one
- * snapshot, and a write's last read and its commit run with nothing between them.
+ * Object's on Cloudflare) holding its sessions, receipts and views — the application's tables are
+ * its own database's, whose change logs it follows — and one queue every call joins, with nothing
+ * else of the authority's inside one. A call that runs the application's code — a page's render, a
+ * write's replay of the components along its binding's path — holds the queue while it awaits that
+ * code, so every component of a page reads one snapshot, and a write's last read and its commit run
+ * with nothing between them.
  *
- * One kind of call leaves it while it waits: a server operation of an application whose every table
- * is external runs apart from it (`OperationFlights`), entering it to begin and to end, so that a
- * page's render does not wait for the application's own database to answer it.
+ * One kind of call leaves it while it waits: a server operation runs apart from it
+ * (`OperationFlights`), entering it to begin and to end, so that a page's render does not wait for
+ * the application's own database to answer it.
  *
  * Only the statements that write are in a transaction; the reads before them are not, and need not
  * be. On a developer's machine nothing else writes the file, nor anything else what the engine keeps
- * in a Durable Object's storage. That storage would refuse the `BEGIN` an operation-long transaction
- * takes, and runs a transaction's body synchronously, which the application's code is not: a server
- * operation's writes wait in its transaction until it is over, and are committed at once.
+ * in a Durable Object's storage.
  */
 
 /** The bytes of the id of this authority's life (`Core['boot']`). */
@@ -77,94 +93,109 @@ const BOOT_BYTES = 32;
 // Before the authority’s caller loads its application modules.
 watchUntracked();
 
-const compare = (a: string, b: string): number => a.localeCompare(b);
-
-/** The clock each engine was opened with, which the streams read without the engine offering it. */
-const CLOCKS = new WeakMap<AuthorityEngine, () => number>();
-
-/**
- * The time by the clock `engine` was opened with — `Date.now` unless given — in epoch milliseconds:
- * what it judges whether a session has expired by, which a stream reads to tell a refusal for the
- * expiry of an asserted session's `expires` from one for its end. A function of this module and not
- * a method of the engine: the package's entries export the class by name and not this, so no
- * application reaches it. A stand-in for an engine that no constructor ran for, as a test makes,
- * has the wall clock.
- */
-export function engineNow(engine: AuthorityEngine): number {
-  return (CLOCKS.get(engine) ?? Date.now)();
-}
-
 export class AuthorityEngine {
   readonly #db: Database;
   readonly #commits: Committer;
   readonly #sessions: Sessions;
   readonly #definition: DatabaseDefinition;
   readonly #registry: Registry;
+  readonly #projection: ReturnType<typeof propertyProjectionOf>;
   readonly #tables: Tables;
   readonly #memo: Memo;
-  /** Whether a page without a session may show what a resource names. */
-  readonly #publishes: (resource: string) => boolean;
   readonly #clock: () => number;
   readonly #secret: string;
-  readonly #public: PublicViews;
   readonly #listeners = new Set<CommitListener>();
   /** The event streams held open, by session: where a stream is admitted before it renders. */
   readonly #streams = new StreamAdmission();
-  readonly #metrics: Metrics = emptyMetrics();
+  readonly #metrics: Metrics = metricsAtStart();
   readonly #evaluatedBy = new Map<string, number>();
   readonly #diagnostics: Diagnostics;
   readonly #core: Core;
   readonly #shared: SharedViews;
+  readonly #children: SharedChildren;
+  readonly #parts: Deferrer;
+  /**
+   * How a call that answers before its turn is over runs, whether its turn wrote, and what its host
+   * does for the rest of its turn: the host's, under `HOST`, where it does anything.
+   */
+  readonly #turns: Parameters<typeof answering>[0];
   /** What follows the change logs of the stores the external tables are read through. */
   readonly #tail: ExternalTail;
   /** Whether any table is read through a store, whose log an operation may have written to. */
   readonly #external: boolean;
   /**
-   * The runs of server operations apart from the queue, for an application whose every declared
-   * table is external: none the authority holds, so the operations write none of its own. Nothing
-   * for any other.
+   * The runs of server operations apart from the queue: every table is the application's own, or
+   * there is none, so an operation writes none of the authority's.
    */
   readonly #operations: OperationFlights;
+  /** What the engine's writes are made with (`engine-writes.ts`). */
+  readonly #writing: Writing;
+  /** The user's views of roots the authority keeps, and what a kept render is answered with. */
+  readonly #keeping: Keeping;
+  /** The one queue every call joins; after each turn, the logs' reads and the report are due. */
+  readonly #queue = new Queue(() => {
+    this.#tail.refreshLater();
+    this.#diagnostics.report();
+    this.#metrics.memoEvictions += this.#memo.turnEnded();
+  });
   /** How the authority asks its site for a page: the host's, once it knows the site. */
   #site: SiteFetch | undefined;
-  #queue: Promise<undefined> = Promise.resolve(undefined);
-  #closed = false;
   /** The authority's closing, once begun: what every `close()` answers. */
   #closing: Promise<void> | undefined;
 
-  /** A stream's hold on external logs, and the host's immediate and scheduled reads. */
+  /**
+   * A stream's hold on external logs, and the host's immediate and scheduled reads — the alarm's
+   * turn, which wakes the pump of personal views as well (`PersonalJobs.woken`), and the retry of a
+   * mark of their rows that could not be written (`PersonalTrust.woken`).
+   */
   readonly following = (): (() => void) => this.#tail.follow();
   readonly poke = (): Promise<void> => this.#tail.read();
-  readonly pollExternal = (): Promise<void> => this.#tail.run();
+  readonly pollExternal = async (): Promise<void> => {
+    this.#keeping.trust.woken();
+    await Promise.all([this.#tail.run(), this.#keeping.jobs.woken()]);
+  };
 
   constructor(options: AuthorityEngineOptions) {
     // What the authority is given is checked before its database is opened, which a program or a
     // declaration it refuses leaves as it was.
     this.#registry = registryOf(options);
+    this.#projection = propertyProjectionOf(options.programs);
     const routes = routeRegistryOf(options, this.#registry);
     this.#definition = definitionOf(options.database);
     const stores = storesOf(this.#definition);
     this.#external = stores.size > 0;
-    this.#operations = new OperationFlights(
-      (body) => this.#run(body),
-      this.#external && stores.size === this.#definition.tables.size,
-    );
+    this.#operations = new OperationFlights((body) => this.#run(body));
     const externalPollMs = pollIntervalOf(options.externalPollMs);
-    this.#publishes = publishes(this.#definition);
-    this.#clock = options.clock ?? Date.now;
-    CLOCKS.set(this, this.#clock);
+    this.#clock = clockOf(this, options.clock);
     this.#memo = new Memo(this.#clock);
-    this.#diagnostics = new Diagnostics(this.#clock, options.diagnosticsEveryMs);
+    // Of the personal views' counts too; a report of what is counted outside the queue — a kept
+    // answer, an idle read — is left to a call under way, and kept past the answer by the host.
+    this.#diagnostics = new Diagnostics(this.#clock, options.diagnosticsEveryMs, {
+      busy: () => this.#queue.busy,
+      keep: options.externalHost?.keep,
+      personal: () => personalCountsOf(this.#metrics, this.#keeping.personal.size),
+    });
     const timeoutMs = timeoutOf(options.timeoutMs);
-    this.#db = new Database(options.sql);
-    this.#sessions = new Sessions(this.#db, this.#clock, options.sessions);
-    seedDatabase(this.#db, this.#definition, this.#clock);
+    // Every write of the engine's counted, for a turn to tell whether it wrote (`answering`).
+    const { sql, writes } = writesOf(options.sql);
+    this.#db = new Database(sql);
+    // Each asserted session resolved is a contact of its user's, whose views the pump renders sooner.
+    this.#sessions = new Sessions(this.#db, this.#clock, options.sessions, (user) => {
+      this.#keeping.jobs.seen(user);
+    });
     this.#secret = this.#db.bindingSecret();
-    this.#tables = new Tables(this.#db, this.#definition);
-    this.#public = new PublicViews(this.#db, this.#tables, this.#definition, this.#metrics);
+    this.#tables = new Tables(this.#definition);
+    this.#children = new SharedChildren(() => this.#core, new ChildStore(sql, this.#clock));
+    this.#parts = new Deferrer(() => this.#core, (options as Partial<Holding>)[HOLD]);
+    this.#turns = {
+      host: (options as Partial<Hosting>)[HOST],
+      run: async (turn) => this.#run(turn),
+      writes,
+    };
     this.#core = {
       boot: randomBytes(BOOT_BYTES).toString('base64url'),
-      clock: this.#clock,
+      children: this.#children,
+      ...clocksOf(options, this.#clock),
       commit: (commit) => this.#commits.commit(commit),
       db: this.#db,
       definition: this.#definition,
@@ -172,6 +203,7 @@ export class AuthorityEngine {
       evaluatedBy: this.#evaluatedBy,
       memo: this.#memo,
       metrics: this.#metrics,
+      noticeCounts: new NoticeCounts(),
       registry: this.#registry,
       report: reporterOf(options.onError),
       routes,
@@ -183,7 +215,7 @@ export class AuthorityEngine {
         }
         return current;
       },
-      session: (id) => this.#session(id),
+      session: (id) => activeSession(this.#sessions, id),
       sweep: () => {
         this.#sessions.sweep();
       },
@@ -193,62 +225,87 @@ export class AuthorityEngine {
     this.#shared = new SharedViews({
       core: this.#core,
       gateWaitMs: options.gateWaitMs,
-      renderSession: async (route, props, session, admission) =>
-        this.#routeRender({ component: route.root, props }, session, admission),
+      pageWaitMs: options.pageWaitMs,
+      renderSession: async (route, props, session, asked) =>
+        this.#routeRender({ component: route.root, props }, session, asked),
       run: (body) => this.#run(body),
       secret: this.#secret,
+      session: (id) => this.#sessions.resolve(id),
       site: () => this.#site,
-      store: new SharedStore(options.sql),
+      store: new SharedStore(sql),
     });
     this.#shared.load();
-    this.#commits = new Committer({
-      clock: this.#clock,
-      db: this.#db,
-      listeners: this.#listeners,
-      memo: this.#memo,
-      metrics: this.#metrics,
-      publicViews: this.#public,
-      report: this.#core.report,
-      sessions: this.#sessions,
-      shared: this.#shared,
-      tables: this.#tables,
-    });
+    const pumping = options as Partial<Pumping>;
+    const timers = pumping[PUMP];
     this.#tail = externalTailOf({
+      children: this.#children,
       clock: this.#clock,
       everyMs: externalPollMs,
       host: options.externalHost,
+      // While nothing retains a store, a kept view of a user seen within the day keeps it read.
+      idle: () => this.#keeping.jobs.following(),
+      idled: (changed) => {
+        this.#metrics.personalIdleReads += 1;
+        if (changed) this.#metrics.personalIdleChanges += 1;
+        this.#diagnostics.outside();
+      },
       readTimeoutMs: timeoutMs,
       report: this.#core.report,
       // What a store's log says changed is announced as a commit is, and writes none of its records.
       ingest: async (rows) => {
         await this.#run(() => {
-          this.#commits.commit({ external: true, kind: 'state', rows });
+          this.#commits.commit({ kind: 'state', rows });
         });
       },
       memo: this.#memo,
       shared: this.#shared,
       stores,
       tables: this.#definition.tables,
+      timers: pumping[TAIL] ?? timers,
+      warm: () => this.#keeping.personal.warm(),
     });
+    // Once the authority's database is open; held to the logs for two of their intervals, and
+    // evaluated behind their marks in the queue, the host's alarm a backstop.
+    this.#keeping = keepingOf(this.#core, {
+      children: this.#children,
+      external: new Set(stores.keys()),
+      freshForMs: 2 * externalPollMs,
+      host: options.externalHost,
+      queue: this.#queue,
+      sql,
+      tail: this.#tail,
+      timers,
+      view: async (session, root) => this.#parts.view(session, root, {}),
+    });
+    // Where each stream of a user's registers for the notices of the user's views (`listenedOf`).
+    noticing(this, this.#keeping.notices, (id) => this.#sessions.resolve(id));
+    this.#commits = new Committer({
+      children: this.#children,
+      db: this.#db,
+      listeners: this.#listeners,
+      memo: this.#memo,
+      metrics: this.#metrics,
+      personal: this.#keeping.personal,
+      report: this.#core.report,
+      sessions: this.#sessions,
+      shared: this.#shared,
+    });
+    this.#writing = {
+      core: this.#core,
+      external: this.#external,
+      fresh: this.#keeping.fresh,
+      operations: this.#operations,
+      tail: this.#tail,
+    };
     this.#tail.refreshLater();
   }
 
-  /** Runs `body` after everything queued before it, and before anything queued after it. */
-  async #run<T>(body: () => Promise<T> | T): Promise<T> {
-    const previous = this.#queue;
-    const { promise, resolve } = Promise.withResolvers<undefined>();
-    this.#queue = promise;
-    try {
-      await previous;
-      if (this.#closed) {
-        throw new Error('The authority is closed');
-      }
-      return await body();
-    } finally {
-      resolve(undefined);
-      this.#tail.refreshLater();
-      this.#diagnostics.report();
-    }
+  /**
+   * Runs `body` after everything queued before it, and before anything queued after it: the queue's
+   * own answer, of no promise of its own around it, which would settle a turn later.
+   */
+  #run<T>(body: () => Promise<T> | T): Promise<T> {
+    return this.#queue.run(body);
   }
 
   /** What closing does, once. */
@@ -258,22 +315,25 @@ export class AuthorityEngine {
     // log is read after.
     this.#operations.refuse();
     this.#tail.stop();
+    // Nor is a personal view evaluated after, nor its rows written again: a turn of the pump's
+    // under way is the queue's.
+    this.#keeping.jobs.stop();
+    this.#keeping.trust.stop();
     await this.#shared.stop();
-    await this.#queue;
+    await this.#queue.drained();
     // Off-queue calls finalize their outcomes in the queue, which is drained again below.
     await this.#operations.settled();
-    await this.#queue;
-    this.#closed = true;
+    await this.#queue.drained();
+    this.#queue.close();
     this.#db.close();
     this.#listeners.clear();
+    this.#keeping.notices.clear();
   }
 
-  #session(id: unknown): Session {
-    const session = this.#sessions.resolve(id);
-    if (session === undefined) {
-      throw signInFirst();
-    }
-    return session;
+  /** Who follows a frame's subscription, and its claims (`followingOf`). */
+  #following(sessionId: unknown, subscription: unknown): Following {
+    const session = this.#sessions.resolve(sessionId);
+    return followingOf(this.#secret, this.#registry.buildId, session, subscription);
   }
 
   /**
@@ -284,14 +344,14 @@ export class AuthorityEngine {
   async #routeRender(
     root: Root,
     session: Session | undefined,
-    admission?: string,
+    asked: Asked = {},
   ): Promise<RenderResult> {
-    const view = await viewOf(this.#core, session, root, { admission, bindings: true });
-    return {
-      frame: frameOf(this.#core, session, root, view),
-      status: view.status,
-      tree: view.assembly.tree,
-    };
+    return resultOf(this.#core, session, root, await this.#parts.view(session, root, asked));
+  }
+
+  /** Only the host using the compile's certified consumers may receive their narrowed props. */
+  #outgoing(projection: string | undefined): ReturnType<typeof propertyProjectionOf> {
+    return projection === this.#registry.buildId ? this.#projection : undefined;
   }
 
   /** The build the authority runs: every program's, and the one each request must name. */
@@ -309,12 +369,7 @@ export class AuthorityEngine {
 
   /** The functions each server operation module exports, by the module's id, in name order. */
   get operations(): ReadonlyMap<string, readonly string[]> {
-    const operations = new Map<string, readonly string[]>();
-    for (const [module, exports] of this.#registry.operations) {
-      const names = Object.keys(exports).filter((name) => typeof exports[name] === 'function');
-      operations.set(module, names.toSorted(compare));
-    }
-    return operations;
+    return operationNames(this.#registry);
   }
 
   /** Announces each commit to `listener` until the returned function is called. */
@@ -333,7 +388,7 @@ export class AuthorityEngine {
    * for: a demo session's is whichever of the demo's users its visitor chose.
    */
   admitStream(sessionId: unknown): () => void {
-    const session = this.#session(sessionId);
+    const session = activeSession(this.#sessions, sessionId);
     const user = session.key === undefined ? undefined : session.userId;
     return this.#streams.admit(session.key ?? session.id, user);
   }
@@ -347,23 +402,33 @@ export class AuthorityEngine {
   }
 
   async session(id: unknown): Promise<Session> {
-    return this.#run(() => this.#session(id));
+    return this.#run(() => activeSession(this.#sessions, id));
   }
 
   /**
-   * How long the session has before its stream is opened again, by the authority's clock: until it
-   * expires, and an asserted session five minutes at most, before its page asks the application
-   * again; refused once it has.
+   * How long the session a stream follows `subscription` for has before its stream is opened again,
+   * by the authority's clock: until it expires, and an asserted session five minutes at most, before
+   * its page asks the application again. A visitor of none — whose request names no active session
+   * — follows a day; a session that ended since the stream's render is refused (401), as its render
+   * would be now (`#following`).
    */
-  async expiresIn(id: unknown): Promise<number> {
-    return this.#run(() => this.#sessions.expiresIn(this.#session(id)));
+  async expiresIn(id: unknown, subscription: unknown): Promise<number> {
+    return this.#run(() => this.#sessions.expiresIn(this.#following(id, subscription).session));
+  }
+
+  /**
+   * Whether a stream of `subscription` takes a visitor of none's place as it opens: any but a
+   * subscription this authority signed for a session, read of the token alone, before the stream's
+   * render checks whose it is and whether it still lasts (`#following`).
+   */
+  countsAsVisitor(subscription: string): boolean {
+    return !signedForSession(this.#secret, subscription);
   }
 
   async logout(id: unknown): Promise<void> {
     await this.#run(() => {
-      const session = this.#session(id);
-      // The session's resource says, in this commit's event, that it ended; nothing reads a version
-      // of it, so none is kept — one for each session that ever ended would only grow.
+      const session = activeSession(this.#sessions, id);
+      // The session's resource says, in this commit's event, that it ended.
       this.#commits.commit({
         kind: 'session',
         resources: [endedResource(session)],
@@ -390,7 +455,12 @@ export class AuthorityEngine {
    * rendered for the session at one revision: the tree and the frame it is shown at. A session
    * that may not see the root is answered with the root's status, an empty tree and a frame all
    * the same; a component the authority does not run is not found, and a root of another build is
-   * refused (409).
+   * refused (409). Asked to defer (`defer`), it answers without the parts inside a `<Suspense>`
+   * the memo holds nothing of for the session, and renders them in the same turn, after the answer
+   * (`RenderResult.parts`). A render that may be answered of what the authority keeps (`kept`), and
+   * does not ask to defer, is answered of the user's view as the request comes, where the view is
+   * ready — of one that read a table through a store, once the logs were read where it asks it —
+   * and is kept as it is evaluated otherwise (`personal-answer.ts`).
    */
   async render(sessionId: unknown, request: unknown): Promise<RenderResult> {
     const root = rootOf(request);
@@ -400,19 +470,39 @@ export class AuthorityEngine {
     if (root.build !== this.#registry.buildId) {
       throw buildMismatch();
     }
-    const { component, props } = root;
-    return this.#run(async () => {
+    // The root alone, as each binding and subscription names it: its build and its asking aside.
+    const { component, defer, props } = root;
+    const named = { component, props };
+    // Of the session the request names, resolved as it is answered; never once the authority is
+    // closing, which may begin as the logs are read.
+    const presented = defer === true || this.#closing !== undefined ? undefined : root.kept;
+    const resolve = () =>
+      this.#closing === undefined ? this.#sessions.resolve(sessionId) : undefined;
+    const answered =
+      presented === undefined
+        ? undefined
+        : await keptAnswer(this.#keeping, resolve, named, presented);
+    const outgoing = this.#outgoing(root.projection);
+    if (answered !== undefined) {
+      // Outside the queue, which no call's end reports of: the report asks for itself, where due.
+      this.#diagnostics.outside();
+      return outgoing?.(answered) ?? answered;
+    }
+    const answer = answering(this.#turns, async (later) => {
       const session = this.#sessions.resolve(sessionId);
-      const view =
-        session === undefined
-          ? statusView(this.#core, 'unauthenticated')
-          : await viewOf(this.#core, session, { component, props }, { bindings: true });
-      return {
-        frame: frameOf(this.#core, session, { component, props }, view),
-        status: view.status,
-        tree: view.assembly.tree,
-      };
+      if (session === undefined) {
+        return resultOf(this.#core, session, named, {
+          view: statusView(this.#core, 'unauthenticated'),
+        });
+      }
+      if (presented !== undefined) {
+        return keptRender(this.#keeping, session, named, { later, presented });
+      }
+      const deferring = { defer: defer === true, later };
+      const rendered = await this.#parts.view(session, named, { deferring });
+      return resultOf(this.#core, session, named, rendered);
     });
+    return outgoing === undefined ? answer : outgoing(await answer);
   }
 
   /**
@@ -426,12 +516,43 @@ export class AuthorityEngine {
     if (shared.build !== this.#registry.buildId) {
       throw buildMismatch();
     }
-    return this.#run(() => this.#shared.render(shared, this.#sessions.resolve(sessionId)));
+    const running = answering(this.#turns, async (later) => {
+      // A session's render may defer parts, where the request asks it to; no shared view's does.
+      return this.#shared.render(shared, this.#sessions.resolve(sessionId), {
+        admission: shared.admission,
+        deferring: { defer: shared.defer === true, later },
+      });
+    });
+    const outgoing = this.#outgoing(shared.projection);
+    if (outgoing === undefined) return running;
+    const answer = await running;
+    if (answer.kind !== 'session') return answer;
+    const result = outgoing(answer.result);
+    return result === answer.result ? answer : { ...answer, result };
   }
 
-  /** A route's gate's answer to a request for its page (`GateRequest`). */
-  async gate(request: unknown): Promise<GateAnswer> {
-    return this.#shared.gate(gateRequestOf(request));
+  /**
+   * A route's gate's answer to a request for its page (`GateRequest`), of the session the request
+   * names, where it names one: whose shell route's guards decide whether it is answered a shell.
+   */
+  async gate(request: unknown, sessionId?: unknown, alive?: () => boolean): Promise<GateAnswer> {
+    return this.#shared.gate(gateRequestOf(request), sessionId, alive);
+  }
+
+  /**
+   * A shell's resume (`ShellResumeRequest`), for the session the request names: the parts the shell
+   * left to come, and the frame of the whole they complete; or that the shell is no more current, or
+   * the visitor may see the root no more (`ShellResumeAnswer`). A root of another build is refused
+   * (409), and a token that is no shell's the gate answered (403).
+   */
+  async shellResume(
+    sessionId: unknown,
+    request: unknown,
+    alive?: () => boolean,
+  ): Promise<ShellResumeAnswer> {
+    const resume = shellResumeRequestOf(request);
+    if (resume.build !== this.#registry.buildId) throw buildMismatch();
+    return this.#shared.resume(resume, sessionId, alive);
   }
 
   /**
@@ -482,23 +603,12 @@ export class AuthorityEngine {
    * the root's parts do not read is refused (400).
    */
   async view(sessionId: unknown, request: unknown): Promise<RenderResult> {
-    const { subscription, view: requested } = viewRequestOf(request);
-    return this.#run(async () => {
-      const session = this.#session(sessionId);
-      const claims = verifySubscription(this.#secret, subscription, {
-        build: this.#registry.buildId,
-        session: session.id,
-      });
-      const view = await viewOf(this.#core, session, claims.root, {
-        bindings: true,
-        view: { ...claims.view, ...requested },
-      });
-      return {
-        frame: frameOf(this.#core, session, claims.root, view),
-        status: view.status,
-        tree: view.assembly.tree,
-      };
-    });
+    const { projection, subscription, view } = viewRequestOf(request);
+    const rendered = this.#run(async () =>
+      viewedOf(this.#core, this.#following(sessionId, subscription), view),
+    );
+    const outgoing = this.#outgoing(projection);
+    return outgoing === undefined ? rendered : outgoing(await rendered);
   }
 
   /**
@@ -507,22 +617,7 @@ export class AuthorityEngine {
    * says the session may still write it; an id sent again for another write is refused.
    */
   async update(sessionId: unknown, request: unknown): Promise<FieldReceipt> {
-    const operation = fieldOperationOf(request);
-    const target = { row: false };
-    const toRow = (): void => {
-      target.row = true;
-    };
-    // Its faults are told once the wait below is over: a fault's answer is the error itself.
-    const told = held(this.#core);
-    try {
-      return await this.#operations.write(told.core, sessionId, operation.operationId, async () =>
-        writeField(told.core, sessionId, operation, toRow),
-      );
-    } finally {
-      // The application's triggers logged the row: what read it by other keys than its condition
-      // names follows the log, whose read waits for the queue this write held.
-      await afterOperation(this.#tail, target.row, told.flush);
-    }
+    return writeOf(this.#writing, sessionId, request);
   }
 
   /**
@@ -530,36 +625,26 @@ export class AuthorityEngine {
    * id: a resend answers the first one's receipt, or its refusal.
    */
   async operate(sessionId: unknown, request: unknown): Promise<OperationReceipt> {
-    const call = operationCallOf(request);
-    if (call.build !== this.#registry.buildId) {
-      throw buildMismatch();
+    return operationOf(this.#writing, sessionId, request);
+  }
+
+  /**
+   * Marks every kept view of a reader's user dirty — of the session it names (`{ session }`), or of
+   * the user the application's server names (`{ user }`) — so that each is evaluated as it is next
+   * rendered: what the application's server asks where it changed what the user may see, or wrote
+   * the user's data itself, before it expires what its deployment's cache keeps — lets the memo go
+   * of the user's renderings, which an evaluation would take otherwise, and holds the user's next
+   * kept renders to a read of the stores' logs begun after now (`expiredUser`). Outside the queue,
+   * at once, as a commit's mark is; of a session that names none, it does nothing.
+   */
+  expireKept(reader: unknown): void {
+    const named = expiredReaderOf(reader);
+    if ('user' in named) {
+      expiredUser(this.#keeping, named.user);
+      return;
     }
-    const module = this.#registry.operations.get(call.module);
-    const operation =
-      module !== undefined && Object.hasOwn(module, call.name) ? module[call.name] : undefined;
-    if (typeof operation !== 'function') {
-      throw refusal(HTTP_NOT_FOUND, 'UNKNOWN_OPERATION', 'There is no such server operation.');
-    }
-    // Whether the application's code ran: a refusal before it — the session, a reused id — wrote
-    // nothing, and is answered at once.
-    const code: { ran: boolean } = { ran: false };
-    const running = (...args: readonly unknown[]): unknown => {
-      code.ran = true;
-      return (operation as (...args: readonly unknown[]) => unknown)(...args);
-    };
-    let receipt: OperationReceipt | undefined;
-    // Its faults are told once the wait below is over: a fault's answer is the error itself.
-    const told = held(this.#core);
-    try {
-      receipt = await this.#operations.operate(told.core, sessionId, call, running);
-      return receipt;
-    } finally {
-      // An answer again by its id reads it too: the first may not have read it yet, or was lost.
-      // The operation may have written an external table by the application's own SQL, though it
-      // failed after: the page its answer renders again reads after the log told of it.
-      const read = code.ran || receipt?.deduplicated === true;
-      await afterOperation(this.#tail, read && this.#external, told.flush);
-    }
+    const session = this.#sessions.resolve(named.session);
+    if (session?.key !== undefined) expiredUser(this.#keeping, session.userId);
   }
 
   /**
@@ -567,93 +652,9 @@ export class AuthorityEngine {
    * stream: what it shows, and what a commit must change for it to show anything else.
    */
   async watch(sessionId: unknown, subscription: unknown): Promise<Watched> {
-    return this.#run(async () => {
-      const session = this.#session(sessionId);
-      const claims = verifySubscription(this.#secret, subscription, {
-        build: this.#registry.buildId,
-        session: session.id,
-      });
-      const view = await viewOf(this.#core, session, claims.root, {
-        bindings: false,
-        streamed: true,
-        view: claims.view,
-      });
-      if (view.status === 'unauthenticated') {
-        throw signInFirst();
-      }
-      const ended = endedResource(session);
-      const { dependencies } = view;
-      const root = claims.root.component;
-      return {
-        dependsOn: (event) =>
-          event.changed.includes(ended) || this.#diagnostics.woken(root, dependencies, event.rows),
-        digest: view.digest,
-        issued: claims.digest,
-        revision: view.revision,
-      };
-    });
-  }
-
-  /**
-   * A record's public fields, rendered by the authority, from its cache while the record is as it
-   * was read. A table that declares no public field has none to show, and is not found.
-   */
-  async publicSnapshot(table: unknown, id: unknown): Promise<PublicSnapshot> {
-    const definition = typeof table === 'string' ? this.#definition.tables.get(table) : undefined;
-    if (typeof table !== 'string' || definition === undefined || definition.public.length === 0) {
-      throw refusal(HTTP_NOT_FOUND, 'NOT_FOUND', 'There is no such public table.');
-    }
-    assertId(id);
-    return this.#run(() => this.#public.snapshot(table, id));
-  }
-
-  /**
-   * Whether what was rendered from `dependencies` may still be published: a renderer that read
-   * before a commit publishes under this fence, not under a wall clock.
-   */
-  async publishIfCurrent(dependencies: Readonly<Record<string, number>>): Promise<boolean> {
-    return this.#run(() => this.#public.current(dependencies));
-  }
-
-  /**
-   * The change log after `since`, each change saying which of its records a page without a session
-   * may show (`published`): those of the tables the declaration gives public fields.
-   */
-  async changes(since = 0): Promise<readonly ChangeEvent[]> {
-    return this.#run(() => {
-      return this.#db.changes(since).map((change) => {
-        const published = change.changed.filter((resource) => this.#publishes(resource));
-        return { ...change, published };
-      });
-    });
-  }
-
-  /** Advances a consumer's delivery cursor; it never moves back, nor past the last revision. */
-  async acknowledge(consumer: unknown, revision: unknown): Promise<void> {
-    await this.#run(() => {
-      if (
-        typeof consumer !== 'string' ||
-        consumer === '' ||
-        typeof revision !== 'number' ||
-        !Number.isSafeInteger(revision) ||
-        revision < 0 ||
-        revision > this.#db.revision()
-      ) {
-        throw refusal(HTTP_BAD_REQUEST, 'INVALID_REVISION', 'The revision is not valid.');
-      }
-      // The cursor and the changes it lets go of, together.
-      this.#db.transaction(() => {
-        this.#db.acknowledge(consumer, revision);
-      });
-    });
-  }
-
-  async delivery(consumer: unknown): Promise<number> {
-    // A consumer without a name could never acknowledge, and would hold the log back for good.
-    if (typeof consumer !== 'string' || consumer === '') {
-      throw refusal(HTTP_BAD_REQUEST, 'INVALID_CONSUMER', 'Name the consumer.');
-    }
-    return this.#run(() => this.#db.delivery(consumer));
+    return this.#run(async () =>
+      watchedOf(this.#core, this.#following(sessionId, subscription), this.#keeping),
+    );
   }
 
   async stats(): Promise<Stats> {
@@ -661,13 +662,13 @@ export class AuthorityEngine {
       return {
         ...this.#metrics,
         buildId: this.#registry.buildId,
-        cacheEntries: this.#public.size,
         evaluationsByComponent: Object.fromEntries(
           [...this.#evaluatedBy].toSorted(([a], [b]) => (a < b ? -1 : Number(a > b))),
         ),
         follow: this.#diagnostics.stats,
         memoEntries: this.#memo.size,
         operations: this.#db.operationCount(),
+        personalViews: this.#keeping.personal.size,
         revision: this.#db.revision(),
         sharedStreams: this.#shared.streams,
         sharedViews: this.#shared.size,

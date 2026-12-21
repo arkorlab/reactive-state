@@ -6,6 +6,7 @@ import {
   type ReactNode,
   startTransition,
   use,
+  useCallback,
   useEffect,
   useId,
   useInsertionEffect,
@@ -19,12 +20,24 @@ import type { FieldReceipt, Frame, RenderStatus, Result, View } from '../program
 import { isApplicationCode } from '../refusal-codes.ts';
 import { Follower } from '../runtime/follow.ts';
 import { canonicalJson } from '../runtime/json.ts';
-import type { KeptRoot } from '../runtime/kept-roots.ts';
 import { type Page, page } from '../runtime/page.ts';
 import { refreshExpired } from '../runtime/refresh.ts';
 import type { StoreStatus } from '../runtime/store.ts';
 import { type ViewAnswer, ViewController, type ViewHost } from '../runtime/view.ts';
-import { BUILD_MISMATCH } from '../status.ts';
+import { type Denial, shows, useDenied } from './root-denial.ts';
+import {
+  type Ending,
+  endingKey,
+  endingOf,
+  endsRoot,
+  endsStill,
+  type Rendering,
+} from './root-endings.ts';
+import { behindOf, catchUpKey, insteadOf, waits } from './root-instead.ts';
+import { useAskedAgain, useShowing } from './root-kept.ts';
+import { routedOwner, useCompleted, useNews, useParts } from './root-parts.ts';
+import { useHeldWhileReturning, useReturning } from './root-return.ts';
+import type { RootState, Shown } from './root-state.ts';
 import { type Live, LiveContext } from './state.ts';
 
 /**
@@ -41,7 +54,11 @@ import { type Live, LiveContext } from './state.ts';
  * holding no field, as new as anything the page showed of the root and as the page's own writes
  * (`Page.kept`); and asks for the root again at once, whose answer takes its place a round trip
  * later. Otherwise it is rendered again before it shows, the navigation that brings it holding the
- * page as it was meanwhile.
+ * page as it was meanwhile. So is a root mounted with a frame a notice of a view that changed told
+ * the page is a copy from before the change (`Page.outdated`), whatever revision the page shows
+ * (`root-instead.ts`), and a root its route shows again with such a frame — a hidden `<Activity>`
+ * shown, which kept what the root held — which suspends until it is rendered again, the boundary
+ * around it hiding its tree, mounted still (`root-return.ts`).
  *
  * In the browser it follows the root's event stream, and renders the root again — itself, through
  * its `view` Server Function, for the sites the page shows (`useSites`) — once the frame shown was
@@ -51,8 +68,17 @@ import { type Live, LiveContext } from './state.ts';
  * it only tells of its revision. The route renders again (`router.refresh`) once the session ended
  * or changed, or the root's own render was refused it (`Page.revoked`, which this root's stream
  * names it to) — of a build whose roots the deployment's cache keeps, by the expiry of the session's
- * kept renders, whose answer renders it (`expire`). A root rendered with another key — the props it
- * was rendered with, or the session, changed — is followed anew.
+ * kept renders, whose answer renders it (`expire`). The stream's notices of the user's views that
+ * changed, of any root, it hands the page (`Page.noticed`), with the compile's `forget`, which the
+ * page calls for a root it does not show. When a frame attaches, its count of the user's notices
+ * (`Frame.count`) seeds the page's count before any stream reports one. If a stream opens at a
+ * higher count, the page knows it missed notices (`Page.attach`). A root rendered with another
+ * key — the props it was rendered with, or the session, changed — is followed anew. A root whose
+ * own render the application refused (`refuse(code)`) stops following its stream until the route
+ * renders another frame, or shows the root again after a detach or another root. A root with
+ * deferred parts (`Frame['deferred']`) follows its stream so it hears at once when its session
+ * ends or its viewer is refused. It asks for a newer revision once the arriving parts complete
+ * its frame (`PartFrame`), and renders again if a part did not arrive (`PartResync`).
  */
 
 export interface LiveRootProps {
@@ -74,6 +100,18 @@ export interface LiveRootProps {
   /** The tree the authority rendered, as React elements. */
   readonly children?: ReactNode;
   /**
+   * Where the render deferred parts: the frame that completes the one it was rendered at, once the
+   * authority answers them — `null` where they did not come — wherever the page shows them, or
+   * does not.
+   */
+  readonly completed?: Promise<Frame | null> | undefined;
+  /**
+   * Of a shell, what completes its frame in the visitor's as `completed` does — wherever the page
+   * shows its holes, or does not (`renderShellOuter`) — rendered beside the tree, never part of it:
+   * a render of the root without it finds the same tree.
+   */
+  readonly completion?: ReactNode;
+  /**
    * Whether the root's render may come from a private cache a link's prefetch carried, older than
    * what the page was told of since (`'use cache: private'`): shown at once all the same, and set
    * right by its stream, unless the page showed this very root at a newer revision already, which it
@@ -91,19 +129,14 @@ export interface LiveRootProps {
    * router shows; the root calls `router.refresh()` only where that call fails.
    */
   readonly expire?: (() => Promise<unknown>) | undefined;
-}
-
-interface Shown {
-  readonly frame: Frame;
-  readonly children: ReactNode;
-  /** Whether it is what the page kept of the root, shown at once: asked for again as it shows. */
-  readonly kept?: true;
-}
-
-/** What a root shows, and what the route rendered it with last. */
-interface RootState {
-  readonly shown: Shown;
-  readonly given: Shown;
+  /**
+   * The compile's `forget` Server Function, of a build of `prefetchCache: 'remote'`, whatever roots
+   * it keeps, as `expire` is: handed to the page, which calls it once a notice its streams say tells it of a view of its
+   * user's that changed and that it does not show (`Page.noticed`). It expires the session's kept
+   * renders alone, and its answer has Next.js let go of what the browser prefetched, and render the
+   * route again.
+   */
+  readonly forget?: (() => Promise<unknown>) | undefined;
 }
 
 const UPDATED = 'The application was updated. Reload the page.';
@@ -116,7 +149,8 @@ const RECONNECTING = 'Reconnecting…';
 function adopt(shown: Shown, given: Shown, takes: (view: View) => boolean): Shown {
   const { children, frame } = given;
   if (frame === shown.frame) {
-    return children === shown.children ? shown : given;
+    const same = given.completed === shown.completed && given.completion === shown.completion;
+    return same && children === shown.children ? shown : given;
   }
   if (frame.rootKey !== shown.frame.rootKey) {
     return given;
@@ -124,111 +158,84 @@ function adopt(shown: Shown, given: Shown, takes: (view: View) => boolean): Show
   return frame.revision < shown.frame.revision || !takes(frame.view) ? shown : given;
 }
 
-/** The view Server Function, as the root calls it. */
-type ViewFunction = LiveRootProps['view'];
-
-/** A catch-up a root waits for as it mounts: its key, and what it shows once it is in. */
-interface CatchUp {
-  readonly key: string;
-  readonly caught: Promise<Shown | undefined>;
+/**
+ * A root whose stream said `ending`: nothing shown of it until the route renders it otherwise than
+ * as it ended (`routed`). Not where it shows another root already, whose own stream speaks for it.
+ */
+function ended(state: RootState, ending: Ending): RootState {
+  if (state.ended !== undefined || state.shown.frame.rootKey !== ending.rootKey) return state;
+  const endings = new Map<string, Ending>([
+    ...state.endings,
+    [endingKey(ending.rootKey, ending.session), ending],
+  ]);
+  return { ...state, ended: ending, endings };
 }
 
-/** Longer than the authority takes to render a root again; past it, a root shows what it has. */
-const CATCH_UP_MS = 5000;
-
 /**
- * The root rendered again at the authority's revision, for the view `frame` was rendered for: what
- * it shows instead of `frame`, or nothing — another session's answer, a refusal, no answer in time
- * — where it shows `frame` and follows it from there.
+ * What a root holds once the route renders it with `given`, shown as `shown`: hidden still where
+ * the render is what its stream said ended (`endsStill`), and shown again for another root — the
+ * session's of whoever the browser is now, or one of no session — for the root as it is now, or for
+ * the route's refusal of it.
  */
-async function caughtUpWith(view: ViewFunction, frame: Frame): Promise<Shown | undefined> {
-  // Called once the render that asks has let go: a Server Function's call updates the router's
-  // state, which no render may.
-  await Promise.resolve();
-  let late: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<null>((resolve) => {
-    late = setTimeout(() => {
-      resolve(null);
-    }, CATCH_UP_MS);
-  });
-  let result: Result<ViewAnswer<ReactNode>> | null;
-  try {
-    // The view the subscription names: the frame's, which the request changes nothing of.
-    const asked = view({ subscription: frame.subscription, view: {} });
-    result = await Promise.race([asked, timedOut]);
-  } catch {
-    result = null;
-  } finally {
-    clearTimeout(late);
+function routed(state: RootState, given: Shown, shown: Shown, rendering: Rendering): RootState {
+  // A render the root lets go of, the one shown kept (`adopt`) — a payload rejected among them —
+  // changes neither the tree shown nor the ending that hides it: the root as it was, hidden still
+  // where what completed it denied it.
+  if (shown === state.shown) {
+    return { ...state, given };
   }
-  const renderedAt = result?.ok === true ? result.value.frame : undefined;
-  return renderedAt?.rootKey === frame.rootKey &&
-    renderedAt.revision >= frame.revision &&
-    result?.ok === true
-    ? { children: result.value.children, frame: renderedAt }
-    : undefined;
+  const { endings } = state;
+  const ending = endings.get(endingKey(given.frame.rootKey, rendering.session));
+  // Whose the tree is: the session the route renders it for; of a shell, whose part completes it.
+  const kept = { endings, given, shown, ...routedOwner(state, given.frame, rendering.session) };
+  // A catch-up can replace a cached route frame with a genuinely newer rendering before it shows.
+  return ending !== undefined && endsStill(ending, shown.frame, rendering)
+    ? { ...kept, ended: ending }
+    : kept;
 }
 
-/** The key a catch-up of `frame` is kept under, for every render that waits for it. */
-function catchUpKey(frame: Frame): string {
-  return `${frame.subscription}@${String(frame.revision)}`;
+/** The key a root's tree is rendered under: the turn of whose it is (`RootState['owner']`). */
+function turnOf(state: RootState): string {
+  return String(state.owner?.turn ?? 0);
 }
 
-/**
- * What a root about to show an older frame shows in its place: what the page kept of it, at once —
- * the root asked for again as it shows — or the root rendered again, once its catch-up is in.
- */
-type Instead = CatchUp | Shown;
-
-/** Whether a root waits for `instead` before it shows: a catch-up, not a render the page kept. */
-function waits(instead: Instead): instead is CatchUp {
-  return 'caught' in instead;
-}
-
-/** How a root about to show a frame is rendered again, and whether a prefetch may carry it. */
-interface InsteadOptions {
-  readonly view: ViewFunction;
-  readonly prefetchable: boolean | undefined;
+/** Whether a root shows its tree: not once its session ended, nor where it is denied (`shows`). */
+function visible(state: RootState, frame: Frame, denials: ReadonlyMap<string, Denial>): boolean {
+  return state.ended === undefined && state.denied === undefined && shows(frame, denials);
 }
 
 /**
- * What a root about to show `frame` — mounted with it, or shown in another root's place — shows
- * first, where the frame is older than one the page has shown since — the route the router kept,
- * gone back to, whose tree is as it was first rendered: what the page kept of that root as a root
- * let it go, at once, marked `kept` to be asked for again as it shows, where a link's prefetch may
- * carry the root and the page kept a render of it as new as anything it showed of it
- * (`Page.kept`); otherwise the root rendered again, which it waits for. Nothing for a frame the page
- * has shown nothing newer than, nor on the server, nor for a root nobody's session follows.
+ * Whether a root shown at `frame` is followed: not where the session may not see it, nor where the
+ * frame names no subscription to follow it by — a visitor's, of props too long for one — nor once
+ * its stream said it ended, until the route renders it otherwise, nor while it shows the frame its
+ * stream was refused at by the application (`refusedAt`). A frame parts are still to come of is
+ * followed all the same: what ends what it shows is heard at once.
  */
-function insteadOf(
-  runtime: Page | null,
+function followed(
+  state: RootState,
   frame: Frame,
-  options: InsteadOptions,
-): Instead | undefined {
-  if (runtime === null || frame.subscription === '' || frame.revision >= runtime.newest) {
-    return undefined;
-  }
-  if (options.prefetchable === true) {
-    // A frame a link's prefetch carried shows at once, older than the page's newest though it is,
-    // where the page showed nothing newer of this very root, and wrote nothing since: its stream, as
-    // it opens, sets it right.
-    if (frame.revision >= runtime.carriedFloor(frame.rootKey)) {
-      return undefined;
-    }
-    // Where it showed newer, what it kept of the root as it let it go — newer than `frame`, then —
-    // shows at once in its place, and the root is asked for again as it shows.
-    const kept = runtime.kept(frame.rootKey);
-    if (kept !== undefined) {
-      return { children: kept.children as ReactNode, frame: kept.frame, kept: true };
-    }
-  }
-  const key = catchUpKey(frame);
-  const { view } = options;
-  return { caught: runtime.catchUp(key, async () => caughtUpWith(view, frame)), key };
+  status: RenderStatus,
+  refusedAt: Frame | undefined,
+): boolean {
+  return (
+    status !== 'unauthenticated' &&
+    frame.subscription !== '' &&
+    state.ended === undefined &&
+    frame !== refusedAt
+  );
+}
+
+/**
+ * Whether a root shown at `frame` is a shell its visitor's part has not completed yet, whose frame
+ * names no session: the page's own, and the writes it holds of it, are left as they are until the
+ * part says whose the root is (`attach`).
+ */
+function isUnowned(frame: Frame): boolean {
+  return frame.shell !== undefined && frame.deferred === true;
 }
 
 /** What a root shows once its `view` Server Function answers: the answer, unless it is older. */
-function answered(shown: Shown, answer: ViewAnswer<ReactNode>): Shown {
+function answered(shown: Shown, answer: Pick<Shown, 'children' | 'frame'>): Shown {
   const { children, frame } = answer;
   return frame.rootKey !== shown.frame.rootKey || frame.revision < shown.frame.revision
     ? shown
@@ -296,30 +303,39 @@ function Notice({ status }: { readonly status: StoreStatus }): ReactNode {
 }
 
 /**
- * Whether a root shown at `frame` is followed: not where the session may not see it, nor while it
- * shows the frame its stream was refused at by the application (`refusedAt`).
+ * What the route rendered the root with, as `props` give it: `held`, the very object, where it is
+ * the same render — its frame, its tree, its parts' answer, what completes its shell.
  */
-function followed(status: RenderStatus, frame: Frame, refusedAt: Frame | undefined): boolean {
-  return status !== 'unauthenticated' && frame !== refusedAt;
+function givenOf(held: Shown, props: LiveRootProps): Shown {
+  const { children, completed, completion, frame } = props;
+  const same = held.completed === completed && held.completion === completion;
+  return same && held.frame === frame && held.children === children
+    ? held
+    : { children, completed, completion, frame };
 }
 
 export function LiveRoot(props: LiveRootProps): ReactNode {
-  const { events, expire, frame, prefetchable, session, status = 'rendered', update, view } = props;
+  const { events, expire, forget, frame, prefetchable, session, status = 'rendered' } = props;
+  const { update, view } = props;
   const router = useRouter();
   const runtime = usePage();
   const root = useId();
+  const [denials, deny, request, rechecks] = useDenied();
+  const checkedView = useCallback((input: unknown) => request(view, input), [request, view]);
   // A root about to show a frame older than one the page showed since — mounted with it, or another
   // root shown in its place, as a route the router kept and is gone back to is — shows at once what
   // the page kept of it, where it kept that (`Page.kept`), and asks for it again as it shows; or is
   // rendered again before it shows: the page never goes back to a revision it has moved past. React
   // keeps the page as it was meanwhile, the navigation that brought the root a transition.
-  const [mounting] = useState(() => insteadOf(runtime, frame, { prefetchable, view }));
+  const [mounting] = useState(() => insteadOf(runtime, frame, { prefetchable, view: checkedView }));
   const caught = mounting !== undefined && waits(mounting) ? use(mounting.caught) : mounting;
   const [state, setState] = useState<RootState>(() => {
-    const given = { children: props.children, frame };
-    return { given, shown: caught ?? given };
+    const { children, completed, completion } = props;
+    const given = { children, completed, completion, frame };
+    const owner = routedOwner({}, frame, session);
+    return { endings: new Map<string, Ending>(), given, shown: caught ?? given, ...owner };
   });
-  // The frame whose stream ended with an application refusal.
+  // The frame whose stream the application refused (`refuse(code)`), which ended the stream.
   const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   useEffect(() => {
     runtime?.settled(catchUpKey(state.given.frame));
@@ -344,12 +360,12 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
           calls.current.router.refresh();
         }, calls.current.expire);
       },
-      request: async (request) => calls.current.view(request),
+      request: async (input) => request(calls.current.view, input),
       revoked: (message, code) => {
         calls.current.runtime?.revoked(message, code);
       },
     };
-  }, []);
+  }, [request]);
   const { rootKey } = state.shown.frame;
   // One for each root: another root key — the session, the props — is another root.
   const controller = useMemo(
@@ -357,10 +373,7 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     [host, rootKey, runtime],
   );
   let current = state.shown;
-  const given =
-    state.given.frame === frame && state.given.children === props.children
-      ? state.given
-      : { children: props.children, frame };
+  const given = givenOf(state.given, props);
   if (given !== state.given) {
     current = adopt(state.shown, given, (shownView) => {
       // A root the session may not see shows no site; one rendered after the authority refused
@@ -373,32 +386,57 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       );
     });
     if (current === given && given.frame.rootKey !== state.shown.frame.rootKey) {
-      const switching = insteadOf(runtime, given.frame, { prefetchable, view });
+      const switching = insteadOf(runtime, given.frame, { prefetchable, view: checkedView });
       current =
         (switching !== undefined && waits(switching) ? use(switching.caught) : switching) ?? given;
       // Returning to the frame left behind may follow it again, as after a detach.
       setRefusedAt(undefined);
     }
-    setState({ given, shown: current });
+    setState(routed(state, given, current, { session, status }));
   }
-  // The frame shown, for the stream to open with the newest subscription.
+  // The frame shown, for the stream to open with the newest subscription; set before any part's
+  // layout effect asks whether its frame completes it.
   const latest = useRef(current.frame);
-  // What the root shows as each render commits — its tree may change without its frame (`adopt`)
-  // — for the page to keep as the root is let go of: where a link's prefetch may carry the root,
-  // and the route rendered it for the session (its `status` is `rendered`). Another root key
-  // shown in its place — a search parameter's navigation, which keeps the segment — lets the one
-  // before go as an unmount would: what it showed is kept, as this commit shows the other.
-  const showing = useRef<KeptRoot<ReactNode> | undefined>(undefined);
-  useEffect(() => {
-    const before = showing.current;
-    if (before !== undefined && before.frame.rootKey !== current.frame.rootKey) {
-      runtime?.keep(root, before);
-    }
-    showing.current =
-      prefetchable === true && status === 'rendered'
-        ? { children: current.children, frame: current.frame, session }
-        : undefined;
-  }, [current, prefetchable, root, runtime, session, status]);
+  useInsertionEffect(() => {
+    latest.current = current.frame;
+  }, [current.frame]);
+  // Its route shown again — a hidden `<Activity>` shown, which kept what the root held — with a
+  // frame a notice outdated meanwhile, the root shows nothing of its tree until it is rendered
+  // again, as a root mounted from that frame waits for it (`useReturning`, `insteadOf`): it
+  // suspends, below, and the boundary around it hides its tree, mounted still, as React hides what
+  // an update suspends — what its components hold stays.
+  const showCaught = useCallback((answer: Shown) => {
+    setState((prior) => {
+      const shown = answered(prior.shown, answer);
+      return shown === prior.shown ? prior : { ...prior, shown };
+    });
+  }, []);
+  const returning = useReturning(runtime, latest, checkedView, showCaught);
+  // The renders of the route the page had asked for once the route rendered the root last: a
+  // session that ended after it has the route rendered again, unless the page asked for one since.
+  const seen = useRef(0);
+  useInsertionEffect(() => {
+    seen.current = runtime?.refreshes ?? 0;
+  }, [runtime, state.given]);
+  // The route rendered again, for whoever the browser is now: of a build whose roots the
+  // deployment's cache keeps, by the expiry of the session's kept renders (`expire`).
+  const refreshRoute = useCallback(() => {
+    refreshExpired(() => {
+      calls.current.router.refresh();
+    }, calls.current.expire);
+  }, []);
+  const endings = useRef(state.endings);
+  useInsertionEffect(() => {
+    endings.current = state.endings;
+  }, [state.endings]);
+  const refs = useMemo(() => ({ endings, latest }), [endings, latest]);
+  const parts = useParts(controller, refs, setState, refreshRoute);
+  // The viewer: the session the route rendered the root for — or, of a shell, every visitor's, the
+  // session its part was rendered for, once it came.
+  const viewer = state.viewer ?? session;
+  useCompleted(current, props.completed, parts, latest);
+  const want = useNews(controller, current.frame, latest);
+  const showing = useShowing(runtime, root, current, { prefetchable, session, status });
   useEffect(() => {
     if (controller === null) {
       return;
@@ -411,38 +449,28 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
   useEffect(() => {
     controller?.show(current.frame);
   }, [controller, current.frame]);
-  // What the page kept, shown at once, is asked for again as soon as the controller shows it: the
-  // authority's answer as it is now — newer, or the root forbidden a reader whose access was taken
-  // away, with no tree — takes its place a round trip later, as a catch-up's would have. Asked for
-  // after it shows, not before: asked before, the page would wait for that answer as a catch-up
-  // does, which what the page kept is there to spare it. Once for each render shown so.
-  const reasked = useRef<Shown | undefined>(undefined);
+  useAskedAgain(controller, current);
+  const unowned = isUnowned(current.frame);
   useEffect(() => {
-    if (controller !== null && current.kept === true && reasked.current !== current) {
-      reasked.current = current;
-      controller.force();
-    }
-  }, [controller, current]);
-  useEffect(() => {
-    latest.current = current.frame;
-    if (controller !== null) {
+    if (controller !== null && !unowned) {
       runtime?.attach(root, {
         force: () => {
           controller.force();
         },
+        forget,
         frame: current.frame,
         refresh: () => {
           refreshExpired(() => {
             router.refresh();
           }, calls.current.expire);
         },
-        session,
+        session: viewer,
         want: (revision) => {
           controller.want(revision);
         },
       });
     }
-  }, [controller, current.frame, root, router, runtime, session]);
+  }, [controller, current.frame, forget, root, router, runtime, unowned, viewer]);
   // Let go of — unmounted, or hidden with its route in a hidden `<Activity>` — the root leaves the
   // page what it showed last. Showing it again checks its stream's refusal with the authority.
   useEffect(() => {
@@ -455,33 +483,78 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
   useEffect(() => {
     controller?.want(given.frame.revision);
   }, [controller, given.frame]);
-  // The frame the root's stream was refused at by a code of the application's (`refuse(code)`),
-  // which ended the stream: not followed while the root shows it, and followed again once the route
-  // renders the root as it is now — the refusal gone, another frame shown — which lets the page's
-  // hold go (`Revocation`) with nothing else of the stream changed.
+  const behind = behindOf(runtime, current.frame);
+  useEffect(() => {
+    if (behind !== undefined) {
+      controller?.want(behind);
+    }
+  }, [behind, controller]);
+  // Not followed while the root shows the frame its stream was refused at by a code of the
+  // application's (`refuse(code)`), which ended the stream; followed again once the route renders the
+  // root as it is now — the refusal gone, another frame shown — which lets the page's hold go
+  // (`Revocation`) with nothing else of the stream changed.
   const follows =
-    runtime !== null && controller !== null && followed(status, current.frame, refusedAt);
+    runtime !== null && controller !== null && followed(state, current.frame, status, refusedAt);
   // The stream follows what the view shows: another view is followed with its own subscription.
   const viewKey = useMemo(() => canonicalJson(current.frame.view), [current.frame.view]);
   useEffect(() => {
     if (!follows) {
       return;
     }
-    const seen = runtime.refreshes;
+    const onFrame = (revision: number, forced = false, digest?: string): void => {
+      runtime.saw(revision);
+      want(
+        revision,
+        forced || (rechecks(latest.current) && revision >= latest.current.revision),
+        digest,
+      );
+    };
     const follower = new Follower({
-      onFrame: (revision) => {
-        runtime.saw(revision);
-        controller.want(revision);
+      on: {
+        // The viewer may see the root no more: hidden at once, and rendered again as it is now.
+        denied: (data) => {
+          const revision = deny(data, rootKey);
+          if (revision !== undefined) {
+            onFrame(revision, revision >= latest.current.revision);
+          }
+        },
+        // A view of the user's changed, of any root: the page's floor of it rises, and the page
+        // has its copies of it forgotten where it shows it not (`Page.noticed`).
+        notice: (data) => {
+          runtime.noticed(data, viewer);
+        },
       },
-      // Named by this root: a refusal of its own render holds the page while it shows what it showed.
-      onRevoked: (message, code) => {
-        runtime.revoked(message, code, root, { session });
-        if (isApplicationCode(code)) {
-          setRefusedAt(latest.current);
+      // At the revision the page shows, a render that shows otherwise — what nothing notes changed
+      // since a view the authority kept for the reader was evaluated — is asked for all the same, of
+      // the frame that completes the page's where its parts are still to come (`useNews`).
+      onFrame: (revision, digest) => {
+        onFrame(revision, false, digest);
+      },
+      // The session ended, or the stream refused what the root showed: hidden at once — an answer
+      // for it that comes after too, and a render of the route as it ended (`routed`) — and followed
+      // no more, while the route renders again for whoever the browser is now: once for the page,
+      // asked for on the store's first word of the end, and by a root the route rendered since
+      // (`Page.refresh`). A build not the authority's keeps it, as a root the route rendered another
+      // in place of keeps what it shows: its own stream speaks. So does a refusal of the root's own
+      // render, by a code of the application's: named to the page by this root, which holds the page
+      // while the root shows what it showed (`endsRoot`). Where the root is of an older session than
+      // the page shows, the page holds nothing for it (`Page.revoked`), yet the route renders again
+      // for it, once for the page, as it does for a session's end.
+      onRevoked: (message, code, revision) => {
+        if (revision !== undefined) {
+          runtime.saw(revision);
         }
-        // An older root still needs the page's deduplicated route refresh.
-        if (code !== BUILD_MISMATCH && session !== runtime.store.session) {
-          runtime.refresh(seen, session);
+        runtime.revoked(message, code, root, { session: viewer });
+        if (endsRoot(code) && latest.current.rootKey === rootKey) {
+          const ending = endingOf(rootKey, viewer, revision, runtime.newest);
+          setState((prior) => ended(prior, ending));
+          runtime.refresh(seen.current, viewer, ending.before);
+        }
+        if (isApplicationCode(code) && latest.current.rootKey === rootKey) {
+          setRefusedAt(latest.current);
+          if (viewer !== runtime.store.session) {
+            runtime.refresh(seen.current, viewer);
+          }
         }
       },
       url: () => subscriptionUrl(events, latest.current.subscription),
@@ -490,23 +563,49 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     return () => {
       follower.stop();
     };
-  }, [controller, events, follows, root, runtime, session, viewKey]);
+  }, [controller, deny, events, follows, rechecks, root, rootKey, runtime, viewer, viewKey, want]);
   const store = runtime?.store ?? null;
-  const live = useMemo<Live>(
-    () => ({ frame: current.frame, send: update, session, sites: controller, store }),
-    [controller, current.frame, session, store, update],
-  );
+  // A shell's part the visitor may see no more: the root hidden, and the route rendered again —
+  // once for the frame shown, however many of its parts say so — shown again as the route renders
+  // it for whoever the browser is then (`RootState['denied']`).
+  const refused = useRef<Frame | undefined>(undefined);
+  // A root shown anew — the page the browser kept of the shell, gone back to — refreshes again.
+  useEffect(() => {
+    return () => {
+      refused.current = undefined;
+    };
+  }, [controller]);
+  const denyShell = useCallback(() => {
+    setState((prior) => (prior.denied === undefined ? { ...prior, denied: true } : prior));
+    if (refused.current !== latest.current) {
+      refused.current = latest.current;
+      refreshRoute();
+    }
+  }, [refreshRoute]);
+  const live = useMemo<Live>(() => {
+    const shown = { frame: current.frame, send: update, session: viewer, sites: controller, store };
+    return { ...parts, ...shown, deny: denyShell, owner: state.owner };
+  }, [controller, current.frame, denyShell, parts, state.owner, store, update, viewer]);
   const pageStatus = useSyncExternalStore(
     store === null ? unsubscribed : store.subscribe,
     store === null ? idle : store.getStatus,
     idle,
   );
+  // Returning with a frame a notice outdated: suspended, the tree hidden and kept, until its
+  // catch-up is in. No boundary of its own: one inside the root would change how a page hydrates
+  // it, and React 19.3 hydrates an `<Activity>` under a store whose snapshot moves on hydration
+  // (`pageStatus`) in a loop.
+  const treeShown = visible(state, current.frame, denials);
+  useHeldWhileReturning(returning, treeShown);
   return (
     <LiveContext value={live}>
       {pageStatus.primary === root && <Notice status={pageStatus} />}
       {/* Rendered anew for another session: what one session's page held of its own — a draft,
-          an open section — is never the next one's. Another frame of the session keeps it. */}
-      <Fragment key={session ?? ''}>{current.children}</Fragment>
+          an open section — is never the next one's. Another frame of the session keeps it, and a
+          shell's, every visitor's, whose part is the session's (`RootState['owner']`). */}
+      <Fragment key={turnOf(state)}>{treeShown ? current.children : null}</Fragment>
+      {/* What completes the shell the root shows: of the render shown, never of one let go of. */}
+      {current.completion}
     </LiveContext>
   );
 }

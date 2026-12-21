@@ -32,6 +32,9 @@ jobs:
       - run: pnpm format
       - run: pnpm knip
       - run: pnpm exec tsc --noEmit -p tools/vocabulary
+      # The documentation site's generator, and the script it hands the browser.
+      - run: pnpm exec tsc --noEmit -p tools/docs
+      - run: pnpm exec tsc --noEmit -p tools/docs/client
       # `.oxlintrc.json` is derived from `eslint.config.ts`; this fails when it no longer says
       # what the ESLint config makes of it.
       - run: pnpm oxlint-config:check

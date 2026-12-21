@@ -276,7 +276,7 @@ const CASES = [
       'verify.ts':
         'export function verify(value:string){if(value==="denied")throw new Error("denied");}',
       'app/boards/[projectId]/middleware.ts':
-        'import type{RouteMiddleware}from"@arkorlab/reactive-state/server";import{allow}from"@/writer";import{decision}from"@/reader";export default(async({params,request},next)=>{allow();const response=await next();response.headers.set("X-Decision","fixed");return response;})satisfies RouteMiddleware<{projectId:string}>;',
+        'import type{RouteMiddleware}from"@arkorlab/reactive-state/server";import{allow}from"@/writer";export default(async({params,request},next)=>{allow();const response=await next();response.headers.set("X-Decision","fixed");return response;})satisfies RouteMiddleware<{projectId:string}>;',
     },
     refused: false,
   },
@@ -336,5 +336,123 @@ describe('transitive runtime imports across split middleware', () => {
     expect(compiled.refusals[0]?.reason ?? '').toContain(
       refused ? 'both the guard and the envelope' : '',
     );
+  });
+});
+
+/** Runtime dependency identity cannot carry state across an authority guard and host envelope. */
+
+const STATE =
+  'export interface Audit { allowed: boolean } export const audit = { allowed: false };';
+const AUTH = `import { requireUser } from '@arkorlab/reactive-state/server';
+import { audit } from '@/audit-state';
+export function authorize() { void requireUser; audit.allowed = true; }`;
+const LABEL = `import { audit } from '@/audit-state';
+export function label() { return String(audit.allowed); }`;
+
+interface HelperCase {
+  readonly name: string;
+  readonly imports: string;
+  readonly before?: string;
+  readonly after?: string;
+  readonly files?: Readonly<Record<string, string>>;
+  readonly refused: boolean;
+}
+
+const HELPER_CASES: readonly HelperCase[] = [
+  {
+    name: 'guard helper and directly read state',
+    imports: "import { authorize } from '@/audit-auth'; import { audit } from '@/audit-state';",
+    refused: true,
+  },
+  {
+    name: 'different helpers reach the same state',
+    imports: "import { authorize } from '@/audit-auth'; import { label } from '@/audit-label';",
+    after: 'response.headers.set("X-Audit", label());',
+    refused: true,
+  },
+  {
+    name: 'different barrels reach the same state',
+    imports:
+      "import { authorize } from '@/audit-guard-barrel'; import { audit } from '@/audit-state-barrel';",
+    files: {
+      'audit-guard-barrel.ts': "export { authorize } from '@/audit-auth';",
+      'audit-state-barrel.ts': "export { audit } from '@/audit-state';",
+    },
+    refused: true,
+  },
+  {
+    name: 'a runtime dependency cycle retains state',
+    imports: "import { authorize } from '@/audit-auth'; import { audit } from '@/audit-state';",
+    files: {
+      'audit-auth.ts': AUTH.replace("'@/audit-state'", "'@/audit-cycle'"),
+      'audit-cycle.ts':
+        "export { audit } from '@/audit-state'; export { authorize } from '@/audit-auth';",
+    },
+    refused: true,
+  },
+  {
+    name: 'erased type edges retain no shared runtime',
+    imports: "import { authorize } from '@/audit-auth'; import { label } from '@/audit-label';",
+    files: {
+      'audit-label.ts': `import type { Audit } from '@/audit-state';
+export function label() { const value: Audit = { allowed: false }; return String(value.allowed); }`,
+    },
+    after: 'response.headers.set("X-Audit", label());',
+    refused: false,
+  },
+  {
+    name: 'independent state dependencies stay separate',
+    imports:
+      "import { authorize } from '@/audit-auth'; import { audit } from '@/audit-other-state';",
+    files: { 'audit-other-state.ts': STATE },
+    refused: false,
+  },
+  {
+    name: 'guard-only dependencies remain on one side',
+    imports: "import { authorize } from '@/audit-auth';",
+    after: 'response.headers.set("X-Audit", "fixed");',
+    refused: false,
+  },
+  {
+    name: 'host-only dependencies remain on one side',
+    imports:
+      "import { requirePublishedProject } from '@/publication'; import { label } from '@/audit-label';",
+    before: 'await requirePublishedProject(params.projectId);',
+    after: 'response.headers.set("X-Audit", label());',
+    refused: false,
+  },
+  {
+    name: 'directly shared runtime state stays refused',
+    imports: "import { audit } from '@/audit-state';",
+    before: 'audit.allowed = true;',
+    refused: true,
+  },
+];
+
+describe('transitive runtime dependencies through middleware helpers', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each(HELPER_CASES)('$name', async (row) => {
+    const app = await application({
+      'audit-state.ts': STATE,
+      'audit-auth.ts': AUTH,
+      'audit-label.ts': LABEL,
+      ...row.files,
+      'app/boards/[projectId]/middleware.ts': [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        row.imports,
+        'export default (async ({ params }, next) => {',
+        row.before ?? 'await authorize();',
+        'const response = await next();',
+        row.after ?? 'response.headers.set("X-Audit", String(audit.allowed));',
+        'return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+    });
+    apps.push(app);
+    const compiled = compile(app);
+
+    expect(compiled.refusals).toHaveLength(row.refused ? 1 : 0);
+    expect(compiled.refusals[0]?.reason ?? '').toContain(row.refused ? 'evaluated separately' : '');
   });
 });

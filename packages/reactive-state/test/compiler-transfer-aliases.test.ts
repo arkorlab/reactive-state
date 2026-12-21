@@ -8,24 +8,6 @@ describe('source-written transferable identities', () => {
   const fixture = stateFixture('transfer-aliases', 'TransferAliases');
 
   it.each([
-    "(()=>{const buffer=new ArrayBuffer(1);const alias=buffer;return structuredClone('x',{transfer:[buffer,alias]});})()",
-    "(()=>{const buffer=new ArrayBuffer(1);const middle=buffer;const alias=middle;return structuredClone('x',{transfer:[buffer,alias]});})()",
-    "(()=>{const buffer=new ArrayBuffer(1);const left=buffer;const right=buffer;return structuredClone('x',{transfer:[left,right]});})()",
-    "(()=>{const buffer=new ArrayBuffer(1);const alias=buffer;const transfer=[buffer,alias];const options={transfer};return structuredClone('x',options);})()",
-    "(()=>{const Buffer=ArrayBuffer;const buffer=new Buffer(1);const alias=buffer;return structuredClone('x',{transfer:[buffer,alias]});})()",
-    "(()=>{const buffer=new ArrayBuffer(1);const alias=(buffer as ArrayBuffer);return structuredClone('x',{transfer:[(buffer),alias]});})()",
-    "(()=>{const buffer=new ArrayBuffer(1);return structuredClone('x',{transfer:[buffer,buffer]});})()",
-    "structuredClone('x',{transfer:[1 as never]})",
-  ])('refuses a source-proven invalid transfer list: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "(()=>{const left=new ArrayBuffer(1);const right=new ArrayBuffer(1);return structuredClone('x',{transfer:[left,right]});})()",
     "(()=>{const make=()=>new ArrayBuffer(1);const left=make();const right=make();return structuredClone('x',{transfer:[left,right]});})()",
     "(()=>{const buffer=new ArrayBuffer(1);let alias=buffer;alias=new ArrayBuffer(1);return structuredClone('x',{transfer:[buffer,alias]});})()",

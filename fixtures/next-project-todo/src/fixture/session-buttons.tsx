@@ -22,21 +22,31 @@ async function messageOf(response: Response): Promise<string> {
   }
 }
 
-/** Signs in as one of the demo's users; a sign-in renders the page again for the new session. */
+/** Asks the session route to sign in (`POST`, with the user) or out (`DELETE`): why it refused. */
+async function refusalOf(method: 'DELETE' | 'POST', body?: unknown): Promise<string | undefined> {
+  const response = await fetch(
+    SESSION_ROUTE,
+    body === undefined
+      ? { method }
+      : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, method },
+  );
+  return response.ok ? undefined : messageOf(response);
+}
+
+/**
+ * Signs in as one of the demo's users, or out; either renders the page again for the session the
+ * browser holds then.
+ */
 export function SessionButtons(): ReactNode {
   const router = useRouter();
   const [error, setError] = useState('');
   const [pending, startTransition] = useTransition();
-  const signIn = (user: string): void => {
+  const asked = (method: 'DELETE' | 'POST', body?: unknown): void => {
     startTransition(async () => {
       try {
-        const response = await fetch(SESSION_ROUTE, {
-          body: JSON.stringify({ user }),
-          headers: { 'Content-Type': 'application/json' },
-          method: 'POST',
-        });
-        setError(response.ok ? '' : await messageOf(response));
-        if (response.ok) {
+        const refusal = await refusalOf(method, body);
+        setError(refusal ?? '');
+        if (refusal === undefined) {
           router.refresh();
         }
       } catch (error_) {
@@ -53,13 +63,22 @@ export function SessionButtons(): ReactNode {
             key={id}
             type="button"
             onClick={() => {
-              signIn(id);
+              asked('POST', { user: id });
             }}
           >
             {label}
           </button>
         );
       })}
+      <button
+        data-testid="sign-out"
+        type="button"
+        onClick={() => {
+          asked('DELETE');
+        }}
+      >
+        サインアウト
+      </button>
       {error !== '' && (
         <span data-testid="session-error" role="alert">
           {error}

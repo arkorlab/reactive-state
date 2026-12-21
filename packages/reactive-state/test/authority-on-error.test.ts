@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { hostDatabase } from '../src/authority/database-host.ts';
@@ -14,13 +15,20 @@ import {
   startAuthority,
 } from '../src/authority/index.ts';
 import { SharedStore } from '../src/authority/shared-store.ts';
-import { PROTOCOL_VERSION } from '../src/program.ts';
+import {
+  type ComponentProgram,
+  componentRef,
+  moduleRef,
+  PROTOCOL_VERSION,
+} from '../src/program.ts';
 import { forbidden, refuse } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
 import { logStore } from './support/follow-store.ts';
 import { itemsReadThrough, itemTables } from './support/followed-items.ts';
 import { clientOf } from './support/frames.ts';
-import { application, BUILD, programs, SET_TITLE } from './support/program.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened } from './support/todo-app/engine.ts';
+import { application, BUILD, SET_TITLE } from './support/todo-app/programs.ts';
+import { todos } from './support/todo-app/schema.ts';
 
 /**
  * The application's `onError` is told of what an operation's code threw that is not the
@@ -67,6 +75,35 @@ const broken = {
   writable: [],
 };
 
+/** A part that refuses, as an application's own code does where it says no. */
+const refusing = {
+  buildId: BUILD,
+  component: 'test/refusing',
+  evaluate: () => {
+    throw refusal(422, 'MINE', 'refused');
+  },
+  protocolVersion: PROTOCOL_VERSION,
+  updaters: {},
+  writable: [],
+};
+
+const SUSPENSE = moduleRef('react', 'Suspense');
+
+/** A root of `part` alone, inside a `<Suspense>`: what a session's render defers the part of. */
+function hubOf(component: string, part: string): ComponentProgram {
+  return {
+    buildId: BUILD,
+    component,
+    evaluate: (_props, $) => $.h(SUSPENSE, { fallback: null }, $.h(componentRef(part), {})),
+    protocolVersion: PROTOCOL_VERSION,
+    updaters: {},
+    writable: [],
+  };
+}
+
+const brokenHub = hubOf('test/broken-hub', broken.component);
+const refusingHub = hubOf('test/refusing-hub', refusing.component);
+
 /** One error object, thrown by independent operations. */
 const SHARED_ERROR = new Error('the same error object');
 
@@ -104,9 +141,7 @@ const operations = {
       });
     },
     write: async (): Promise<void> => {
-      await db.transaction(async () => {
-        await db.todos.update('t1', { title: '書いた' });
-      });
+      await orm.update(todos).set({ title: '書いた' }).where(eq(todos.id, 't1'));
     },
   },
 };
@@ -143,10 +178,9 @@ async function hostedPoke(
 }
 
 async function open(options: Partial<EngineOptions> = {}) {
-  const engine = new Engine({
-    ...application,
+  const engine = await opened({
     operations,
-    programs: [...programs, broken, sharedBroken],
+    programs: [...application.programs, broken, sharedBroken, refusing, brokenHub, refusingHub],
     routes: [
       {
         blocking: true,
@@ -161,9 +195,6 @@ async function open(options: Partial<EngineOptions> = {}) {
     ],
     timeoutMs: TIMEOUT_MS,
     ...options,
-  });
-  onTestFinished(async () => {
-    await engine.close();
   });
   const alice = await engine.login('alice');
   const run = async (name: string) => {
@@ -264,6 +295,92 @@ describe('onError', () => {
     expect(told[0]?.[1]).toStrictEqual({ component: 'test/broken', kind: 'render' });
   });
 
+  it("is told of a deferred part's fault as of an ordinary render's, once, and answers it without its message", async () => {
+    const log = spyOnLog();
+    const told: Told[] = [];
+    const { alice, engine } = await open({
+      onError: (error, event) => {
+        told.push([error, event]);
+      },
+    });
+
+    await expect(
+      engine.render(alice, { build: BUILD, component: brokenHub.component, props: {} }),
+    ).rejects.toMatchObject({ message: 'render broke' });
+
+    const deferred = await engine.render(alice, {
+      build: BUILD,
+      component: brokenHub.component,
+      defer: true,
+      props: {},
+    });
+
+    expect(deferred.frame.deferred).toBe(true);
+    await expect(deferred.parts).resolves.toStrictEqual({
+      code: 'INTERNAL_ERROR',
+      message: 'Internal error',
+      ok: false,
+      status: 500,
+    });
+
+    await later();
+
+    // The same event each way, in place of the authority's own log.
+    expect(told.map(([error, event]) => [(error as Error).message, event])).toStrictEqual([
+      ['render broke', { component: brokenHub.component, kind: 'render' }],
+      ['render broke', { component: brokenHub.component, kind: 'render' }],
+    ]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("tells nothing of a deferred part's refusal, which is answered as it is", async () => {
+    const log = spyOnLog();
+    const told: Told[] = [];
+    const { alice, engine } = await open({
+      onError: (error, event) => {
+        told.push([error, event]);
+      },
+    });
+
+    const deferred = await engine.render(alice, {
+      build: BUILD,
+      component: refusingHub.component,
+      defer: true,
+      props: {},
+    });
+
+    await expect(deferred.parts).resolves.toStrictEqual({
+      code: 'MINE',
+      message: 'refused',
+      ok: false,
+      status: 422,
+    });
+
+    await later();
+
+    expect(told).toHaveLength(0);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("writes a deferred part's fault to the log as before without the option", async () => {
+    const log = spyOnLog();
+    const { alice, engine } = await open();
+
+    const deferred = await engine.render(alice, {
+      build: BUILD,
+      component: brokenHub.component,
+      defer: true,
+      props: {},
+    });
+
+    await expect(deferred.parts).resolves.toMatchObject({ code: 'INTERNAL_ERROR', ok: false });
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(String(log.mock.calls[0]?.[0])).toMatch(
+      /^A render's deferred parts failed: Error: render broke/u,
+    );
+  });
+
   it("is told of each of a shared route's render faults, in place of the log", async () => {
     const log = spyOnLog();
     const told: Told[] = [];
@@ -357,7 +474,9 @@ describe('onError', () => {
 
     const receipt = await run('write');
 
-    expect(receipt.committedRevision).not.toBeNull();
+    // An operation answers no revision: its write commits as the log is read before it answers.
+    expect(receipt.committedRevision).toBeNull();
+    expect(engine.revision()).toBe(2);
 
     await later();
 
@@ -497,8 +616,7 @@ describe('onError', () => {
   it("is told of a route guard's fault, naming the route", async () => {
     const log = spyOnLog();
     const told: Told[] = [];
-    const engine = new Engine({
-      ...application,
+    const engine = await opened({
       middleware: {
         broken: {
           buildId: BUILD,
@@ -525,9 +643,6 @@ describe('onError', () => {
           shared: false,
         },
       ],
-    });
-    onTestFinished(async () => {
-      await engine.close();
     });
 
     await expect(
@@ -734,9 +849,12 @@ describe('onError', () => {
 
   describe('a route guard that throws', () => {
     const GUARDED = '/guarded/[id]';
-    function guarded(onError: EngineOptions['onError'], thrownValue: unknown, shared = false) {
-      const engine = new Engine({
-        ...application,
+    async function guarded(
+      onError: EngineOptions['onError'],
+      thrownValue: unknown,
+      shared = false,
+    ): Promise<Engine> {
+      return opened({
         middleware: {
           broken: {
             buildId: BUILD,
@@ -762,10 +880,6 @@ describe('onError', () => {
           },
         ],
       });
-      onTestFinished(async () => {
-        await engine.close();
-      });
-      return engine;
     }
     const route = { kind: 'route', route: GUARDED };
 
@@ -775,7 +889,7 @@ describe('onError', () => {
     ])('is told of once as the route’s, in a direct render, throwing %s', async (_what, value) => {
       spyOnLog();
       const told: Told[] = [];
-      const engine = guarded((error, event) => {
+      const engine = await guarded((error, event) => {
         told.push([error, event]);
       }, value);
       const { sessionId } = await engine.login('alice');
@@ -796,7 +910,7 @@ describe('onError', () => {
     it('is told of once as the route’s, in a shared evaluation', async () => {
       spyOnLog();
       const told: Told[] = [];
-      const engine = guarded(
+      const engine = await guarded(
         (error, event) => {
           told.push([error, event]);
         },
@@ -839,8 +953,7 @@ describe('onError', () => {
     spyOnLog();
     const told: Told[] = [];
     const flaky = { broken: false };
-    const engine = new Engine({
-      ...application,
+    const engine = await opened({
       middleware: {
         flaky: {
           buildId: BUILD,
@@ -870,9 +983,6 @@ describe('onError', () => {
           shared: false,
         },
       ],
-    });
-    onTestFinished(async () => {
-      await engine.close();
     });
     const { sessionId } = await engine.login('alice');
     const rendered = await engine.render(sessionId, {

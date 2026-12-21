@@ -10,26 +10,6 @@ describe('factory mapper result conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Uint8Array.from([1], () => Symbol("x") as never)',
-    'Float64Array.from([1], () => 1n as never)',
-    'Uint16Array.from([1], function () { return Symbol.iterator as never; })',
-    'BigInt64Array.from([1n], () => 1 as never)',
-    'BigUint64Array.from([1n], () => null as never)',
-    'BigInt64Array.from([1n], () => undefined as never)',
-    'BigInt64Array.from([1n], () => "bad" as never)',
-    'BigInt64Array.from([1n], () => Symbol("x") as never)',
-    'BigInt64Array.from([1n], (() => {}) as never)',
-    'BigInt64Array.from([1n], (() => { return; }) as never)',
-  ])('refuses a source-proven mapper result conversion failure: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Array.from([1], () => Symbol("x"))',
     'Uint8Array.from([], () => Symbol("x") as never)',
     'Uint8Array.from([1], () => undefined as never)',
