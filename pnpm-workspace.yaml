@@ -97,11 +97,11 @@ overrides:
   'react-server-dom-webpack@19.3.1>webpack': '-'
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
-  'eslint>minimatch': 11.0.10
-  '@eslint/config-array>minimatch': 11.0.10
-  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
-  'eslint-plugin-import-x>minimatch': 11.0.10
-  'eslint-plugin-sonarjs>minimatch': 11.0.10
+  'eslint>minimatch': 11.0.13
+  '@eslint/config-array>minimatch': 11.0.13
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.13
+  'eslint-plugin-import-x>minimatch': 11.0.13
+  'eslint-plugin-sonarjs>minimatch': 11.0.13
   # Miniflare's local Workers runtime pins an older ws release with a published fix.
   'miniflare>ws': 8.23.0
   # Drizzle Kit's archived TypeScript loader pins a copy of esbuild affected by GHSA-67mh-4wv8-2f99;
