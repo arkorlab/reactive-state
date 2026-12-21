@@ -38,7 +38,7 @@ reactive-state/
 
 ## Development setup
 
-Node 26 — the repository names `26.13.0` — and pnpm 12. You do not install pnpm yourself:
+Node 26 — the repository names `26.15.1` — and pnpm 12. You do not install pnpm yourself:
 `packageManager` names the exact version, and Corepack fetches it. Node 26 requires installing
 Corepack separately and enabling it once per machine.
 
