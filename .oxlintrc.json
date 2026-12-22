@@ -23,6 +23,8 @@
     "fixtures/*/.reactive/**",
     "fixtures/*/{app,src/app}/api/reactive-state/**",
     "fixtures/next-project-todo/**",
+    "packages/reactive-state/.reactive-state-*/**",
+    "packages/reactive-state/.operation-stub-types-*/**",
     "examples/drizzle/src/{actions,reactive}/**",
     "examples/drizzle/src/{db,permissions,schema}.ts",
     "fixtures/{next-reactive-drizzle,next-reactive-d1}/src/{actions,reactive}/**",
