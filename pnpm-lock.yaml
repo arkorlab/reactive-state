@@ -285,8 +285,8 @@ catalogs:
       specifier: 17.13.0
       version: 17.13.0
     hono:
-      specifier: 4.13.18
-      version: 4.13.18
+      specifier: 4.13.27
+      version: 4.13.27
     jiti:
       specifier: 2.7.0
       version: 2.7.0
@@ -627,10 +627,10 @@ importers:
         version: link:../../packages/reactive-state
       '@rshono/core':
         specifier: 1.0.0-rc.29
-        version: 1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.18)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.27)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       hono:
         specifier: 'catalog:'
-        version: 4.13.18
+        version: 4.13.27
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -4902,10 +4902,6 @@ packages:
     resolution: {integrity: sha512-Ox1pJVrDCyGHMG9CFg1tmrRUMRPRsAWYc/PinY0XzJU4K7y7vjNoLKIQ7BR5UJMCxNN8EM1MNDmHWA/B3aZUuw==}
     engines: {node: '>=6'}
 
-  hono@4.13.18:
-    resolution: {integrity: sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==}
-    engines: {node: '>=16.9.0'}
-
   hono@4.13.27:
     resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
@@ -6653,10 +6649,6 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@hono/node-server@2.1.13(hono@4.13.18)':
-    dependencies:
-      hono: 4.13.18
-
   '@hono/node-server@2.1.13(hono@4.13.27)':
     dependencies:
       hono: 4.13.27
@@ -8276,12 +8268,12 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@rshono/core@1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.18)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@rshono/core@1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.27)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@hono/node-server': 2.1.13(hono@4.13.18)
+      '@hono/node-server': 2.1.13(hono@4.13.27)
       '@rspack/core': 2.2.8(@swc/helpers@0.5.24)
       '@rspack/plugin-react-refresh': 2.0.2(@rspack/core@2.2.8(@swc/helpers@0.5.24))(react-refresh@0.18.0)
-      hono: 4.13.18
+      hono: 4.13.27
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       react-refresh: 0.18.0
@@ -9349,8 +9341,6 @@ snapshots:
       hookified: 1.15.1
 
   hex-rgb@4.3.0: {}
-
-  hono@4.13.18: {}
 
   hono@4.13.27: {}
 
