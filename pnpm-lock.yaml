@@ -285,8 +285,8 @@ catalogs:
       specifier: 17.13.0
       version: 17.13.0
     hono:
-      specifier: 4.13.27
-      version: 4.13.27
+      specifier: 4.13.28
+      version: 4.13.28
     jiti:
       specifier: 2.7.0
       version: 2.7.0
@@ -627,10 +627,10 @@ importers:
         version: link:../../packages/reactive-state
       '@rshono/core':
         specifier: 1.0.0-rc.29
-        version: 1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.27)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.28)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       hono:
         specifier: 'catalog:'
-        version: 4.13.27
+        version: 4.13.28
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -4902,8 +4902,8 @@ packages:
     resolution: {integrity: sha512-Ox1pJVrDCyGHMG9CFg1tmrRUMRPRsAWYc/PinY0XzJU4K7y7vjNoLKIQ7BR5UJMCxNN8EM1MNDmHWA/B3aZUuw==}
     engines: {node: '>=6'}
 
-  hono@4.13.27:
-    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -6649,9 +6649,9 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@hono/node-server@2.1.13(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@4.13.28)':
     dependencies:
-      hono: 4.13.27
+      hono: 4.13.28
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -8268,12 +8268,12 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@rshono/core@1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.27)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@rshono/core@1.0.0-rc.29(@swc/helpers@0.5.24)(hono@4.13.28)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@hono/node-server': 2.1.13(hono@4.13.27)
+      '@hono/node-server': 2.1.13(hono@4.13.28)
       '@rspack/core': 2.2.8(@swc/helpers@0.5.24)
       '@rspack/plugin-react-refresh': 2.0.2(@rspack/core@2.2.8(@swc/helpers@0.5.24))(react-refresh@0.18.0)
-      hono: 4.13.27
+      hono: 4.13.28
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       react-refresh: 0.18.0
@@ -9342,7 +9342,7 @@ snapshots:
 
   hex-rgb@4.3.0: {}
 
-  hono@4.13.27: {}
+  hono@4.13.28: {}
 
   hookified@1.15.1: {}
 
@@ -10656,11 +10656,11 @@ snapshots:
 
   waku@1.0.0-rc.6(@types/node@24.19.2)(babel-plugin-react-compiler@1.0.0)(esbuild@0.28.2)(jiti@2.7.0)(oxc-transform-react@0.156.0)(react-dom@19.3.1(react@19.3.1))(react-server-dom-webpack@19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(tsx@4.23.16)(yaml@2.9.1):
     dependencies:
-      '@hono/node-server': 2.1.13(hono@4.13.27)
+      '@hono/node-server': 2.1.13(hono@4.13.28)
       '@vitejs/plugin-react': 6.3.0(babel-plugin-react-compiler@1.0.0)(oxc-transform-react@0.156.0)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       '@vitejs/plugin-rsc': 0.5.41(react-dom@19.3.1(react@19.3.1))(react-server-dom-webpack@19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
       dotenv: 18.0.10
-      hono: 4.13.27
+      hono: 4.13.28
       magic-string: 1.4.5
       picocolors: 1.1.1
       react: 19.3.1
